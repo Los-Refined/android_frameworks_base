@@ -133,6 +133,7 @@ constructor(
                 flowOf(1f)
             }
         }
+        .distinctUntilChanged()
 
     val isPersistentEarlyWakeupRequired =
         blurInteractor.isBlurCurrentlySupported
