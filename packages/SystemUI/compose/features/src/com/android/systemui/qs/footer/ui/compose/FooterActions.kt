@@ -403,7 +403,10 @@ private fun FooterIcon(icon: Icon, modifier: Modifier = Modifier, tint: Color) {
     val contentDescription = icon.contentDescription?.load()
     when (icon) {
         is Icon.Loaded -> {
-            Icon(icon.drawable.toBitmap().asImageBitmap(), contentDescription, modifier, tint)
+            val imageBitmap = remember(icon.drawable) {
+                icon.drawable.toBitmap().asImageBitmap()
+            }
+            Icon(imageBitmap, contentDescription, modifier, tint)
         }
         is Icon.Resource -> Icon(painterResource(icon.resId), contentDescription, modifier, tint)
     }
