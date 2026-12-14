@@ -138,6 +138,7 @@ public class AxSpoofManager implements IAxSpoofManager {
     private static final String[] PIF_PRODUCT_PROP_NAMES = {
             "manufacturer", "brand", "model", "device", "name",
     };
+    private static final String PIF_BUILD_FINGERPRINT_PROP = "persist.sys.pif.build.fingerprint";
     private static final String PIF_BUILD_ID_PROP = "persist.sys.pif.build.id";
     private static final String PIF_SECURITY_PATCH_PROP = "persist.sys.pif.security_patch";
     private static final String PIF_API_LEVEL_PROP = "persist.sys.pif.api_level";
@@ -478,6 +479,7 @@ public class AxSpoofManager implements IAxSpoofManager {
         for (String name : PIF_PRODUCT_PROP_NAMES) {
             setStagedProp(PIF_PRODUCT_PROP_PREFIX + name, null);
         }
+        setStagedProp(PIF_BUILD_FINGERPRINT_PROP, null);
         setStagedProp(PIF_BUILD_ID_PROP, null);
         setStagedProp(PIF_SECURITY_PATCH_PROP, null);
         setStagedProp(PIF_API_LEVEL_PROP, null);
@@ -966,6 +968,11 @@ public class AxSpoofManager implements IAxSpoofManager {
                 fields.get("DEVICE"), head != null ? head[2] : null));
         setStagedProp(PIF_PRODUCT_PROP_PREFIX + "name", firstNonEmpty(
                 fields.get("PRODUCT"), head != null ? head[1] : null));
+        final String fingerprint = firstNonEmpty(
+                fields.get("*.build.fingerprint"), fields.get("FINGERPRINT"));
+        setStagedProp(PIF_BUILD_FINGERPRINT_PROP,
+                fingerprint != null && fingerprint.length() <= PROP_VALUE_MAX_CHARS
+                        ? fingerprint : null);
         final String[] tail = fingerprintTail(fields.get("FINGERPRINT"));
         final String buildId = firstNonEmpty(
                 fields.get("*.build.id"), fields.get("ID"),
@@ -1024,7 +1031,8 @@ public class AxSpoofManager implements IAxSpoofManager {
                 if (key.equals("*") || key.startsWith("persist.sys.pif.")) continue;
                 if (key.equals("*.build.id") || key.equals("*.security_patch")
                         || key.equals("*api_level") || key.equals("*.build.type")
-                        || key.equals("*.build.tags")) continue;
+                        || key.equals("*.build.tags")
+                        || key.equals("*.build.fingerprint")) continue;
                 if (value == null || value.isEmpty()) continue;
                 final String entry = key + "=" + value;
                 if (entry.length() > PROP_VALUE_MAX_CHARS) {

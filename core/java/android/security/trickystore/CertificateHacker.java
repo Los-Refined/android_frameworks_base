@@ -96,6 +96,7 @@ public final class CertificateHacker {
             ASN1Sequence teeEnforced = (ASN1Sequence) encodables[7];
 
             Map<Integer, byte[]> attestationIdOverrides = getAttestationIdOverrides();
+            Map<Integer, byte[]> appliedIdOverrides = new java.util.HashMap<>();
 
             ASN1EncodableVector vector = new ASN1EncodableVector();
             ASN1Encodable originalRootOfTrust = null;
@@ -113,6 +114,7 @@ public final class CertificateHacker {
                     // Dropped here; the spoofed replacement is added back in
                     // hackAttestExtension() so the certified identity and the
                     // GMS-visible Build fields can't disagree.
+                    appliedIdOverrides.put(tagNo, attestationIdOverrides.get(tagNo));
                 } else {
                     vector.add(taggedObject);
                 }
@@ -157,7 +159,7 @@ public final class CertificateHacker {
                 keybox.keyPair.getPrivate());
 
             Extension hackedExtension = hackAttestExtension(
-                originalRootOfTrust, vector, encodables, attestationIdOverrides, packages);
+                originalRootOfTrust, vector, encodables, appliedIdOverrides, packages);
 
             // Keep the leaf's original extension order (KeyUsage, then attestation)
             // instead of moving the attestation extension to the front.
