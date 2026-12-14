@@ -61,6 +61,9 @@ import static android.provider.Settings.Global.DEVELOPMENT_ENABLE_NON_RESIZABLE_
 import static android.provider.Settings.Global.DEVELOPMENT_FORCE_DESKTOP_MODE_ON_EXTERNAL_DISPLAYS;
 import static android.provider.Settings.Global.DEVELOPMENT_FORCE_RESIZABLE_ACTIVITIES;
 import static android.provider.Settings.Global.DEVELOPMENT_WM_DISPLAY_SETTINGS_PATH;
+import static android.provider.Settings.Global.EVOLUTION_WINDOW_BLOCK_SCREENRECORD_DETECTION;
+import static android.provider.Settings.Global.EVOLUTION_WINDOW_BLOCK_SCREENSHOT_DETECTION;
+import static android.provider.Settings.Global.HIDE_SCREEN_CAPTURE_STATUS;
 import static android.service.dreams.Flags.dreamHandlesConfirmKeys;
 import static android.view.ContentRecordingSession.RECORD_CONTENT_TASK;
 import static android.view.Display.DEFAULT_DISPLAY;
@@ -806,6 +809,10 @@ public class WindowManagerService extends IWindowManager.Stub
     WindowManagerInternal.OnHardKeyboardStatusChangeListener mHardKeyboardStatusChangeListener;
     WindowManagerInternal.OnImeRequestedChangedListener mOnImeRequestedChangedListener;
 
+    private volatile boolean mEvolutionWindowBlockScreenshotDetection = false;
+    private volatile boolean mEvolutionWindowBlockScreenrecordDetection = false;
+    private volatile boolean mEvolutionHideScreenCaptureStatus = false;
+
     SettingsObserver mSettingsObserver;
     final EmbeddedWindowController mEmbeddedWindowController;
     final AnrController mAnrController;
@@ -844,6 +851,14 @@ public class WindowManagerService extends IWindowManager.Stub
                 Settings.Secure.getUriFor(Settings.Secure.IMMERSIVE_MODE_CONFIRMATIONS);
         private final Uri mDisableSecureWindowsUri =
                 Settings.Secure.getUriFor(Settings.Secure.DISABLE_SECURE_WINDOWS);
+        private final Uri mEvolutionWindowBlockScreenshotDetectionUri =
+                Settings.Global.getUriFor(EVOLUTION_WINDOW_BLOCK_SCREENSHOT_DETECTION);
+        private final Uri mEvolutionWindowBlockScreenrecordDetectionUri =
+                Settings.Global.getUriFor(EVOLUTION_WINDOW_BLOCK_SCREENRECORD_DETECTION);
+        private final Uri mEvolutionHideScreenCaptureStatusUri =
+                Settings.Global.getUriFor(HIDE_SCREEN_CAPTURE_STATUS);
+        private final Uri mWindowIgnoreSecureUri =
+                Settings.Global.getUriFor(Settings.Global.WINDOW_IGNORE_SECURE);
         private final Uri mMagnifyImeEnabledUri = Settings.Secure.getUriFor(
                 Settings.Secure.ACCESSIBILITY_MAGNIFICATION_MAGNIFY_NAV_AND_IME);
         private final Uri mPolicyControlUri =
@@ -877,6 +892,14 @@ public class WindowManagerService extends IWindowManager.Stub
             resolver.registerContentObserver(mImmersiveModeConfirmationsUri, false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(mDisableSecureWindowsUri, false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(mEvolutionWindowBlockScreenshotDetectionUri, false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(mEvolutionWindowBlockScreenrecordDetectionUri, false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(mEvolutionHideScreenCaptureStatusUri, false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(mWindowIgnoreSecureUri, false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(mMagnifyImeEnabledUri, false, this,
                     UserHandle.USER_ALL);
@@ -941,6 +964,20 @@ public class WindowManagerService extends IWindowManager.Stub
                 return;
             }
 
+            if (mWindowIgnoreSecureUri.equals(uri)) {
+                synchronized (mGlobalLock) {
+                    mRoot.refreshSecureSurfaceState();
+                }
+                return;
+            }
+
+            if (mEvolutionWindowBlockScreenshotDetectionUri.equals(uri)
+                    || mEvolutionWindowBlockScreenrecordDetectionUri.equals(uri)
+                    || mEvolutionHideScreenCaptureStatusUri.equals(uri)) {
+                updateEvolutionBlockScreenCaptureDetection();
+                return;
+            }
+
             if (mMagnifyImeEnabledUri.equals(uri)) {
                 updateMagnifyIme();
             }
@@ -969,7 +1006,34 @@ public class WindowManagerService extends IWindowManager.Stub
         void loadSettings() {
             updateMaximumObscuringOpacityForTouch();
             updateDisableSecureWindows();
+            updateEvolutionBlockScreenCaptureDetection();
             updateMagnifyIme();
+        }
+
+        void updateEvolutionBlockScreenCaptureDetection() {
+            final ContentResolver resolver = mContext.getContentResolver();
+            final boolean wasRecordDetectionBlocked = isScreenRecordDetectionBlocked();
+            final boolean wasHideScreenCaptureStatus = mEvolutionHideScreenCaptureStatus;
+
+            mEvolutionWindowBlockScreenshotDetection = Settings.Global.getInt(
+                    resolver, EVOLUTION_WINDOW_BLOCK_SCREENSHOT_DETECTION, 0) != 0;
+            mEvolutionWindowBlockScreenrecordDetection = Settings.Global.getInt(
+                    resolver, EVOLUTION_WINDOW_BLOCK_SCREENRECORD_DETECTION, 0) != 0;
+            mEvolutionHideScreenCaptureStatus = Settings.Global.getInt(
+                    resolver, HIDE_SCREEN_CAPTURE_STATUS, 0) != 0;
+
+            if (wasHideScreenCaptureStatus != mEvolutionHideScreenCaptureStatus) {
+                synchronized (mGlobalLock) {
+                    mRoot.refreshSecureSurfaceState();
+                }
+            }
+
+            if (wasRecordDetectionBlocked != isScreenRecordDetectionBlocked()
+                    && mScreenRecordingCallbackController != null) {
+                synchronized (mGlobalLock) {
+                    mScreenRecordingCallbackController.onDetectionBlockedChanged();
+                }
+            }
         }
 
         void updateMaximumObscuringOpacityForTouch() {
@@ -11176,12 +11240,23 @@ public class WindowManagerService extends IWindowManager.Stub
      * Notifies all registered visible activities that have registered for screencapture callback,
      * Returns a list of visible apps component names.
      */
+    boolean isScreenshotDetectionBlocked() {
+        return mEvolutionHideScreenCaptureStatus || mEvolutionWindowBlockScreenshotDetection;
+    }
+
+    boolean isScreenRecordDetectionBlocked() {
+        return mEvolutionHideScreenCaptureStatus || mEvolutionWindowBlockScreenrecordDetection;
+    }
+
     @Override
     public List<ComponentName> notifyScreenshotListeners(int displayId) {
         // make sure caller is SysUI.
         if (!checkCallingPermission(STATUS_BAR_SERVICE,
                 "notifyScreenshotListeners()")) {
             throw new SecurityException("Requires STATUS_BAR_SERVICE permission");
+        }
+        if (isScreenshotDetectionBlocked()) {
+            return new ArrayList<>();
         }
         synchronized (mGlobalLock) {
             final DisplayContent displayContent = mRoot.getDisplayContent(displayId);
@@ -11493,7 +11568,10 @@ public class WindowManagerService extends IWindowManager.Stub
     }
 
     boolean getDisableSecureWindows() {
-        return mDisableSecureWindows;
+        return mEvolutionHideScreenCaptureStatus
+                || Settings.Global.getInt(mContext.getContentResolver(),
+                        Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1
+                || mDisableSecureWindows;
     }
 
     /**

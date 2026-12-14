@@ -472,6 +472,10 @@ public class SettingsProvider extends ContentProvider {
                         Context.DEVICE_ID_DEFAULT, setting, isTrackingGeneration(args));
             }
             case Settings.CALL_METHOD_GET_GLOBAL -> {
+                String spoofed = getHideDeveloperStatusValue(name, requestingUserId);
+                if (spoofed != null) {
+                    return Bundle.forPair(Settings.NameValueTable.VALUE, spoofed);
+                }
                 Setting setting = getGlobalSetting(name);
                 // Global settings are applicable only for the default device, hence pass
                 // Context.DEVICE_ID_DEFAULT as the deviceId.
@@ -635,6 +639,37 @@ public class SettingsProvider extends ContentProvider {
         return null;
     }
 
+    private String getHideDeveloperStatusValue(String name, int userId) {
+        if (name == null) return null;
+        if (!Settings.Global.ADB_ENABLED.equals(name)
+                && !Settings.Global.ADB_WIFI_ENABLED.equals(name)
+                && !Settings.Global.DEVELOPMENT_SETTINGS_ENABLED.equals(name)
+                && !"package_verifier_user_consent".equals(name)
+                && !"verify_apps_over_usb".equals(name)) {
+            return null;
+        }
+        if (UserHandle.getAppId(Binder.getCallingUid()) < Process.FIRST_APPLICATION_UID) {
+            return null;
+        }
+        String callingPackage = getCallingPackage();
+        if (TextUtils.isEmpty(callingPackage)
+                || callingPackage.startsWith("com.android.")
+                || callingPackage.startsWith("com.google.android.")) {
+            return null;
+        }
+        Setting hiddenSetting = getSecureSetting(
+                Settings.Secure.HIDE_DEVELOPER_STATUS, userId, Context.DEVICE_ID_DEFAULT);
+        if (hiddenSetting == null || TextUtils.isEmpty(hiddenSetting.getValue())) {
+            return null;
+        }
+        for (String pkg : hiddenSetting.getValue().split(",")) {
+            if (callingPackage.equals(pkg.trim())) {
+                return "0";
+            }
+        }
+        return null;
+    }
+
     @Override
     public String getType(Uri uri) {
         Arguments args = new Arguments(uri, null, null, true);
@@ -664,6 +699,16 @@ public class SettingsProvider extends ContentProvider {
         switch (args.table) {
             case TABLE_GLOBAL -> {
                 if (args.name != null) {
+                    String spoofed = getHideDeveloperStatusValue(args.name, UserHandle.getCallingUserId());
+                    if (spoofed != null) {
+                        synchronized (mLock) {
+                            SettingsState state = mSettingsRegistry.getSettingsLocked(
+                                    SettingsState.SETTINGS_TYPE_GLOBAL, UserHandle.USER_SYSTEM,
+                                    Context.DEVICE_ID_DEFAULT);
+                            SettingsState.Setting s = state.new Setting(args.name, spoofed, true, null, null);
+                            return packageSettingForQuery(s, normalizedProjection, null);
+                        }
+                    }
                     Setting setting = getGlobalSetting(args.name);
                     return packageSettingForQuery(setting, normalizedProjection,
                             sReadableGlobalSettingsWithRedactedValue);
@@ -2482,6 +2527,13 @@ public class SettingsProvider extends ContentProvider {
     }
 
     private void enforceSettingReadable(String settingName, int settingsType, int userId) {
+        // Imported issuer material is a secret, not a public spoof configuration.
+        // Enforce before SDK/system-app/test-only readability exemptions.
+        if (settingsType == SETTINGS_TYPE_SECURE
+                && Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(settingName)
+                && Binder.getCallingUid() != Process.SYSTEM_UID) {
+            throw new SecurityException("TrickyStore keybox is system-only");
+        }
         if (UserHandle.getAppId(Binder.getCallingUid()) < Process.FIRST_APPLICATION_UID) {
             return;
         }
