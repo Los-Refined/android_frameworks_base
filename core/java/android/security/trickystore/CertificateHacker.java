@@ -101,12 +101,18 @@ public final class CertificateHacker {
 
             ASN1EncodableVector vector = new ASN1EncodableVector();
             ASN1Encodable originalRootOfTrust = null;
+            ASN1TaggedObject teeCreationDatetime = null;
 
             for (ASN1Encodable element : teeEnforced) {
                 ASN1TaggedObject taggedObject = (ASN1TaggedObject) element;
                 int tagNo = taggedObject.getTagNo();
                 if (tagNo == 704) {
                     originalRootOfTrust = taggedObject.getBaseObject().toASN1Primitive();
+                } else if (tagNo == 701) {
+                    // AOSP KeyMint reports CREATION_DATETIME (701) in softwareEnforced,
+                    // not teeEnforced; legacy HALs that emit it in teeEnforced trigger
+                    // simulator/tamper heuristics unless moved to softwareEnforced.
+                    teeCreationDatetime = taggedObject;
                 } else if (tagNo == 705 || tagNo == 706 || tagNo == 718 || tagNo == 719) {
                     // Real KeyMint already reports these; hackAttestExtension() re-adds
                     // them with the configured values, so keeping the originals would
@@ -160,7 +166,8 @@ public final class CertificateHacker {
                 keybox.keyPair.getPrivate());
 
             Extension hackedExtension = hackAttestExtension(
-                originalRootOfTrust, vector, encodables, appliedIdOverrides, packages);
+                originalRootOfTrust, vector, encodables, appliedIdOverrides, packages,
+                teeCreationDatetime);
 
             // Keep the leaf's original extension order (KeyUsage, then attestation)
             // instead of moving the attestation extension to the front.
@@ -395,7 +402,8 @@ public final class CertificateHacker {
             ASN1EncodableVector vector,
             ASN1Encodable[] originalEncodables,
             Map<Integer, byte[]> attestationIdOverrides,
-            String[] packages) throws Exception {
+            String[] packages,
+            ASN1TaggedObject teeCreationDatetime) throws Exception {
 
         byte[] bootKey = rootOfTrustOctet(originalRootOfTrust, 0);
         if (AttestationUtils.isNullOrZeroBootKey(bootKey)) {
@@ -454,11 +462,36 @@ public final class CertificateHacker {
 
         DERSequence hackedEnforced = new DERSequence(orderedVector);
         originalEncodables[7] = hackedEnforced;
+        ensureSoftwareCreationDatetime(originalEncodables, teeCreationDatetime);
         addMissingSoftwareModuleHash(originalEncodables);
         DERSequence hackedSequence = new DERSequence(originalEncodables);
         DEROctetString hackedOctets = new DEROctetString(hackedSequence);
 
         return new Extension(CertificateGenerator.ATTESTATION_OID, false, hackedOctets);
+    }
+
+    private static void ensureSoftwareCreationDatetime(
+            ASN1Encodable[] keyDescription, ASN1TaggedObject teeCreationDatetime) {
+        if (teeCreationDatetime == null
+                || keyDescription.length < 8
+                || !(keyDescription[6] instanceof ASN1Sequence)) {
+            return;
+        }
+        ASN1Sequence sw = (ASN1Sequence) keyDescription[6];
+        java.util.TreeMap<Integer, ASN1Encodable> fields = new java.util.TreeMap<>();
+        for (ASN1Encodable entry : sw) {
+            ASN1TaggedObject tagged = ASN1TaggedObject.getInstance(entry);
+            fields.put(tagged.getTagNo(), tagged);
+        }
+        if (fields.containsKey(701)) {
+            return;
+        }
+        fields.put(701, teeCreationDatetime);
+        ASN1EncodableVector updated = new ASN1EncodableVector();
+        for (ASN1Encodable entry : fields.values()) {
+            updated.add(entry);
+        }
+        keyDescription[6] = new DERSequence(updated);
     }
 
     private static void addMissingSoftwareModuleHash(ASN1Encodable[] keyDescription)
