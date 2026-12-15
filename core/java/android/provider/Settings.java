@@ -14364,6 +14364,7 @@ public final class Settings {
          * Whether to use Tensor spoof for google apps
          * @hide
          */
+        @Readable
         public static final String PI_TENSOR_SPOOF = "pi_tensor_spoof";
 
         /**
@@ -14371,6 +14372,7 @@ public final class Settings {
          * spoof stays on until it is switched off.
          * @hide
          */
+        @Readable
         public static final String PI_TENSOR_SPOOF_EXPIRES_AT = "pi_tensor_spoof_expires_at";
 
         /**

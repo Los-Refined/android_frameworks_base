@@ -34,6 +34,7 @@ import android.annotation.SuppressLint;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.Context;
 import android.content.res.CompatibilityInfo.Translator;
+import android.database.ContentObserver;
 import android.graphics.BLASTBufferQueue;
 import android.graphics.BlendMode;
 import android.graphics.Canvas;
@@ -306,6 +307,8 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
     private boolean mAttachedToWindow;
 
     private int mSurfaceFlags = SurfaceControl.HIDDEN;
+    private boolean mRequestedSecure;
+    private ContentObserver mIgnoreSecureObserver;
 
     private final ArraySet<SurfaceSyncGroup> mSyncGroups = new ArraySet<>();
 
@@ -585,6 +588,10 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
         updateRequestedVisibility();
 
         mAttachedToWindow = true;
+        if (mRequestedSecure) {
+            updateSecureFlag();
+            registerIgnoreSecureObserver();
+        }
         mParent.requestTransparentRegion(SurfaceView.this);
         if (!mGlobalListenersAdded) {
             ViewTreeObserver observer = getViewTreeObserver();
@@ -737,6 +744,7 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
         }
 
         mAttachedToWindow = false;
+        unregisterIgnoreSecureObserver();
         if (mGlobalListenersAdded) {
             ViewTreeObserver observer = getViewTreeObserver();
             observer.removeOnScrollChangedListener(mScrollChangedListener);
@@ -1078,13 +1086,74 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
      * @param isSecure True if the surface view is secure.
      */
     public void setSecure(boolean isSecure) {
-        boolean ignoreSecure = Settings.Global.getInt(getContext().getContentResolver(),
-                Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1;
-        if (isSecure && !ignoreSecure) {
+        mRequestedSecure = isSecure;
+        updateSecureFlag();
+        if (mAttachedToWindow) {
+            if (isSecure) {
+                registerIgnoreSecureObserver();
+            } else {
+                unregisterIgnoreSecureObserver();
+            }
+        }
+    }
+
+    private boolean isIgnoreSecureEnabled() {
+        try {
+            return Settings.Global.getInt(getContext().getContentResolver(),
+                    Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void updateSecureFlag() {
+        if (mRequestedSecure && !isIgnoreSecureEnabled()) {
             mSurfaceFlags |= SurfaceControl.SECURE;
         } else {
             mSurfaceFlags &= ~SurfaceControl.SECURE;
         }
+    }
+
+    private void registerIgnoreSecureObserver() {
+        if (mIgnoreSecureObserver != null || !mRequestedSecure || !mAttachedToWindow) {
+            return;
+        }
+        try {
+            mIgnoreSecureObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    updateSecureFlag();
+                    mSurfaceLock.lock();
+                    try {
+                        if (mBlastSurfaceControl != null && mBlastSurfaceControl.isValid()) {
+                            new Transaction()
+                                    .setSecure(mBlastSurfaceControl,
+                                            (mSurfaceFlags & SurfaceControl.SECURE) != 0)
+                                    .apply();
+                        }
+                    } finally {
+                        mSurfaceLock.unlock();
+                    }
+                }
+            };
+            getContext().getContentResolver().registerContentObserver(
+                    Settings.Global.getUriFor(Settings.Global.WINDOW_IGNORE_SECURE),
+                    false,
+                    mIgnoreSecureObserver);
+        } catch (Throwable ignored) {
+            mIgnoreSecureObserver = null;
+        }
+    }
+
+    private void unregisterIgnoreSecureObserver() {
+        if (mIgnoreSecureObserver == null) {
+            return;
+        }
+        try {
+            getContext().getContentResolver().unregisterContentObserver(mIgnoreSecureObserver);
+        } catch (Throwable ignored) {
+        }
+        mIgnoreSecureObserver = null;
     }
 
     /**
@@ -1830,6 +1899,8 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
                     .setContainerLayer()
                     .build();
         }
+
+        updateSecureFlag();
 
         if (mBlastSurfaceControl == null) {
             mBlastSurfaceControl = new SurfaceControl.Builder()

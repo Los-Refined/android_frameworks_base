@@ -1013,7 +1013,6 @@ public class WindowManagerService extends IWindowManager.Stub
         void updateEvolutionBlockScreenCaptureDetection() {
             final ContentResolver resolver = mContext.getContentResolver();
             final boolean wasRecordDetectionBlocked = isScreenRecordDetectionBlocked();
-            final boolean wasHideScreenCaptureStatus = mEvolutionHideScreenCaptureStatus;
 
             mEvolutionWindowBlockScreenshotDetection = Settings.Global.getInt(
                     resolver, EVOLUTION_WINDOW_BLOCK_SCREENSHOT_DETECTION, 0) != 0;
@@ -1021,12 +1020,6 @@ public class WindowManagerService extends IWindowManager.Stub
                     resolver, EVOLUTION_WINDOW_BLOCK_SCREENRECORD_DETECTION, 0) != 0;
             mEvolutionHideScreenCaptureStatus = Settings.Global.getInt(
                     resolver, HIDE_SCREEN_CAPTURE_STATUS, 0) != 0;
-
-            if (wasHideScreenCaptureStatus != mEvolutionHideScreenCaptureStatus) {
-                synchronized (mGlobalLock) {
-                    mRoot.refreshSecureSurfaceState();
-                }
-            }
 
             if (wasRecordDetectionBlocked != isScreenRecordDetectionBlocked()
                     && mScreenRecordingCallbackController != null) {
@@ -11568,8 +11561,7 @@ public class WindowManagerService extends IWindowManager.Stub
     }
 
     boolean getDisableSecureWindows() {
-        return mEvolutionHideScreenCaptureStatus
-                || Settings.Global.getInt(mContext.getContentResolver(),
+        return Settings.Global.getInt(mContext.getContentResolver(),
                         Settings.Global.WINDOW_IGNORE_SECURE, 0) == 1
                 || mDisableSecureWindows;
     }

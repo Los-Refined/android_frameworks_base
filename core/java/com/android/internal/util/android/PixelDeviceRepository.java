@@ -831,7 +831,7 @@ public final class PixelDeviceRepository {
      * brand/product/device:VERSION/ID/INCREMENTAL:TYPE/KEYS
      */
     public static boolean isValidFingerprint(String fp) {
-        if (fp == null) return false;
+        if (fp == null || fp.length() > 91) return false;
         return fp.matches("^[^/]+/[^/]+/[^:]+:[^/]+/[^/]+/[^:]+:[^/]+/[^:]+$");
     }
 

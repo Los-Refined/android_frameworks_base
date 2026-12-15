@@ -1361,11 +1361,13 @@ public class Instrumentation {
     public Application newApplication(ClassLoader cl, String className, Context context)
             throws InstantiationException, IllegalAccessException, 
             ClassNotFoundException {
+        if (context != null) {
+            PixelPropsUtils.setProps(context);
+            GamePropsSpoofService.getInstance().applyPerAppSpoofFromContext(context);
+        }
         Application app = getFactory(context.getPackageName())
                 .instantiateApplication(cl, className);
         app.attach(context);
-        PixelPropsUtils.setProps(context);
-        GamePropsSpoofService.getInstance().applyPerAppSpoofFromContext(context);
         return app;
     }
     
@@ -1382,10 +1384,12 @@ public class Instrumentation {
     static public Application newApplication(Class<?> clazz, Context context)
             throws InstantiationException, IllegalAccessException, 
             ClassNotFoundException {
+        if (context != null) {
+            PixelPropsUtils.setProps(context);
+            GamePropsSpoofService.getInstance().applyPerAppSpoofFromContext(context);
+        }
         Application app = (Application)clazz.newInstance();
         app.attach(context);
-        PixelPropsUtils.setProps(context);
-        GamePropsSpoofService.getInstance().applyPerAppSpoofFromContext(context);
         return app;
     }
 

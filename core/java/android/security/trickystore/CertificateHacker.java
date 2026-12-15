@@ -1,5 +1,6 @@
 package android.security.trickystore;
 
+import android.app.ActivityThread;
 import android.security.pif.PlayIntegritySpoofService;
 import android.util.Log;
 
@@ -95,7 +96,7 @@ public final class CertificateHacker {
             }
             ASN1Sequence teeEnforced = (ASN1Sequence) encodables[7];
 
-            Map<Integer, byte[]> attestationIdOverrides = getAttestationIdOverrides();
+            Map<Integer, byte[]> attestationIdOverrides = getAttestationIdOverrides(packages);
             Map<Integer, byte[]> appliedIdOverrides = new java.util.HashMap<>();
 
             ASN1EncodableVector vector = new ASN1EncodableVector();
@@ -345,11 +346,28 @@ public final class CertificateHacker {
      * enabled/configured for this process, so unspoofed callers keep getting
      * their real, untouched hardware identity in the attestation cert.
      */
-    private static Map<Integer, byte[]> getAttestationIdOverrides() {
+    private static boolean isPifAttestationCaller(PlayIntegritySpoofService pif, String[] packages) {
+        if (!ActivityThread.isSystem()) {
+            String processName = ActivityThread.currentProcessName();
+            if (processName != null) {
+                return pif.isDroidGuard(processName);
+            }
+        }
+        if (packages != null) {
+            for (String pkg : packages) {
+                if ("com.google.android.gms".equals(pkg)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Map<Integer, byte[]> getAttestationIdOverrides(String[] packages) {
         Map<Integer, byte[]> overrides = new java.util.HashMap<>();
         try {
             PlayIntegritySpoofService pif = PlayIntegritySpoofService.getInstance();
-            if (!pif.isSpoofBuildEnabled()) {
+            if (!isPifAttestationCaller(pif, packages) || !pif.isSpoofBuildEnabled()) {
                 return overrides;
             }
 

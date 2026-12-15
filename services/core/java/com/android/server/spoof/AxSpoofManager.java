@@ -41,11 +41,20 @@ import com.android.internal.util.android.PixelDeviceRepository;
 import com.android.server.NtServiceInjector;
 import com.android.server.security.rkp.DuckRkpManager;
 
+import java.io.ByteArrayInputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -113,6 +122,15 @@ public class AxSpoofManager implements IAxSpoofManager {
             "spoof_trickystore_last_revocation_reason";
     private static final String OFFICIAL_KEYBOX_URL =
             "https://gitea.com/Evolution-X/keybox/raw/branch/main/keybox.xml";
+    private static final String ATTESTATION_ROOTS_URL =
+            "https://android.googleapis.com/attestation/root";
+    private static final String ATTESTATION_REVOCATION_URL =
+            "https://android.googleapis.com/attestation/status?encrypted=0";
+    private static final Set<String> FALLBACK_ROOT_SHA256 = Set.of(
+            "1EF1A04B8BA58AB94589AC498C8982A783F24EA7307E0159A0C3A73B377D87CC",
+            "CEDB1CB6DC896AE5EC797348BCE9286753C2B38EE71CE0FBE34A9A1248800DFC",
+            "6D9DB4CE6C5C0B293166D08986E05774A8776CEB525D9E4329520DE12BA4BCC0"
+    );
 
     private static final String VENDING_PACKAGE = "com.android.vending";
     private static final String[] GMS_FAMILY = {
@@ -165,6 +183,7 @@ public class AxSpoofManager implements IAxSpoofManager {
     // the config getters below return null, the refresh never starts and GMS is
     // left alone. Set once by enableSpoofing() and persisted in ACTIVATED_KEY.
     private volatile boolean mActivated;
+    private volatile boolean mPifOn = true;
     private volatile boolean mTrickyStoreOn = true;
     private TaskStackListener mTaskListener;
     private final Runnable mRefreshAfterClear = this::refreshNow;
@@ -226,9 +245,23 @@ public class AxSpoofManager implements IAxSpoofManager {
                     updateChainKind();
                     return;
                 }
+                if (PIF_ENABLED_KEY.equals(last)) {
+                    mPifOn = readPifOn();
+                    if (mActivated) {
+                        if (mPifOn) {
+                            stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
+                        } else {
+                            clearPifPropOverrides();
+                        }
+                        PlayIntegritySpoofService.getInstance().loadConfig();
+                        killGmsFamily();
+                    }
+                    return;
+                }
                 final boolean keyboxChanged =
                         Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(last)
-                        || Settings.Secure.SPOOF_DUCK_RKP_ENABLED.equals(last);
+                        || Settings.Secure.SPOOF_DUCK_RKP_ENABLED.equals(last)
+                        || KEYBOX_SOURCE_KEY.equals(last);
                 if (keyboxChanged) {
                     mDuckRkp.onSettingsChanged(false);
                 }
@@ -250,10 +283,15 @@ public class AxSpoofManager implements IAxSpoofManager {
             mResolver.registerContentObserver(
                     Settings.Secure.getUriFor(key), false, mObserver, UserHandle.USER_ALL);
         }
+        mResolver.registerContentObserver(Settings.Secure.getUriFor(KEYBOX_SOURCE_KEY),
+                false, mObserver, UserHandle.USER_ALL);
+        mResolver.registerContentObserver(Settings.System.getUriFor(PIF_ENABLED_KEY),
+                false, mObserver, UserHandle.USER_SYSTEM);
         mResolver.registerContentObserver(Settings.System.getUriFor(TRICKYSTORE_ENABLED_KEY),
                 false, mObserver, UserHandle.USER_SYSTEM);
         mResolver.registerContentObserver(Settings.Secure.getUriFor(KeyboxAlerts.ENABLED_KEY),
                 false, mObserver, UserHandle.USER_SYSTEM);
+        mPifOn = readPifOn();
         mTrickyStoreOn = readTrickyStoreOn();
         mHandler.post(this::updateChainKind);
         mResolver.registerContentObserver(Settings.Secure.getUriFor(TENSOR_SPOOF_KEY),
@@ -265,7 +303,11 @@ public class AxSpoofManager implements IAxSpoofManager {
                 mResolver, ACTIVATED_KEY, 0, UserHandle.USER_SYSTEM) != 0;
         if (mActivated) {
             seedDefaultTargetsIfUnset();
-            stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
+            if (mPifOn) {
+                stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
+            } else {
+                clearPifPropOverrides();
+            }
         } else {
             Log.i(TAG, "Spoofing off until Settings is opened for the first time");
             registerSettingsWatcher();
@@ -355,7 +397,11 @@ public class AxSpoofManager implements IAxSpoofManager {
         PlayIntegritySpoofService.getInstance().loadConfig();
         TrickyStoreService.getInstance().initialize();
         seedDefaultTargetsIfUnset();
-        stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
+        if (mPifOn) {
+            stagePifPropOverrides(getCached(Settings.Secure.SPOOF_PIF_CONFIG));
+        } else {
+            clearPifPropOverrides();
+        }
         scheduleFirstRefresh();
         killGmsFamily();
     }
@@ -458,16 +504,26 @@ public class AxSpoofManager implements IAxSpoofManager {
     private void onPifConfigChanged() {
         final String config = getCached(Settings.Secure.SPOOF_PIF_CONFIG);
         if (config != null && !config.trim().isEmpty()) {
-            if (mActivated) stagePifPropOverrides(config);
+            if (mActivated) {
+                if (mPifOn) {
+                    stagePifPropOverrides(config);
+                } else {
+                    clearPifPropOverrides();
+                }
+                PlayIntegritySpoofService.getInstance().loadConfig();
+            }
             return;
         }
 
         clearPifPropOverrides();
+        PlayIntegritySpoofService.getInstance().loadConfig();
         killGmsFamily();
         Log.i(TAG, "PIF config cleared, dropped staged PIF props");
 
-        mHandler.removeCallbacks(mRefreshAfterClear);
-        mHandler.postDelayed(mRefreshAfterClear, REFRESH_AFTER_CLEAR_DELAY_MS);
+        if (mPifOn) {
+            mHandler.removeCallbacks(mRefreshAfterClear);
+            mHandler.postDelayed(mRefreshAfterClear, REFRESH_AFTER_CLEAR_DELAY_MS);
+        }
     }
 
     /**
@@ -787,6 +843,35 @@ public class AxSpoofManager implements IAxSpoofManager {
             return;
         }
 
+        KeyBoxManager parsed = new KeyBoxManager();
+        if (!parsed.parseKeybox(xml) || !parsed.hasKeyboxes()) {
+            Log.w(TAG, "Official keybox failed parsing, keeping the current one");
+            return;
+        }
+
+        List<List<X509Certificate>> chains = collectKeyboxChains(parsed);
+        if (chains.isEmpty()) {
+            Log.w(TAG, "Official keybox has no X.509 chains, keeping the current one");
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        for (List<X509Certificate> chain : chains) {
+            if (chain.get(0).getNotAfter().getTime() < now) {
+                Log.w(TAG, "Official keybox leaf certificate is expired, keeping the current one");
+                return;
+            }
+        }
+
+        if (currentXml != null && !hasTrustedKeyboxChains(chains)) {
+            Log.w(TAG, "Official keybox failed chain/root validation, keeping the current one");
+            return;
+        }
+
+        if (!isOfficialKeyboxUnrevoked(chains, currentXml != null)) {
+            return;
+        }
+
         String encoded = Base64.encodeToString(xml.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         Settings.Secure.putStringForUser(
                 mResolver, Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX, encoded, UserHandle.USER_SYSTEM);
@@ -824,6 +909,153 @@ public class AxSpoofManager implements IAxSpoofManager {
     private static boolean looksLikeKeybox(String xml) {
         String head = xml.substring(0, Math.min(xml.length(), 4096));
         return xml.trim().startsWith("<") && head.contains("Keybox");
+    }
+
+    private static List<List<X509Certificate>> collectKeyboxChains(KeyBoxManager parsed) {
+        List<List<X509Certificate>> chains = new ArrayList<>();
+        for (String alg : new String[] {"EC", "RSA"}) {
+            KeyBoxManager.KeyBox kb = parsed.getKeybox(alg);
+            if (kb == null || kb.certificates == null || kb.certificates.isEmpty()) continue;
+            List<X509Certificate> chain = new ArrayList<>();
+            for (Certificate c : kb.certificates) {
+                if (c instanceof X509Certificate) {
+                    chain.add((X509Certificate) c);
+                }
+            }
+            if (!chain.isEmpty()) chains.add(chain);
+        }
+        return chains;
+    }
+
+    private boolean hasTrustedKeyboxChains(List<List<X509Certificate>> chains) {
+        List<X509Certificate> liveRoots = fetchAttestationRoots();
+        for (List<X509Certificate> chain : chains) {
+            if (chain.size() < 2) return false;
+            X509Certificate root = chain.get(chain.size() - 1);
+            try {
+                root.verify(root.getPublicKey());
+            } catch (Exception e) {
+                return false;
+            }
+            if (liveRoots != null && !liveRoots.isEmpty()) {
+                String rootPubKeyHash = sha256Hex(root.getPublicKey().getEncoded());
+                boolean matched = false;
+                for (X509Certificate anchor : liveRoots) {
+                    if (rootPubKeyHash.equals(sha256Hex(anchor.getPublicKey().getEncoded()))) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) return false;
+            } else {
+                try {
+                    String rootCertHash = sha256Hex(root.getEncoded());
+                    if (!FALLBACK_ROOT_SHA256.contains(rootCertHash)) return false;
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private List<X509Certificate> fetchAttestationRoots() {
+        try {
+            return runBounded(mNetworkExecutor, () -> {
+                HttpURLConnection conn = openFreshConnection(ATTESTATION_ROOTS_URL);
+                try {
+                    if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) return null;
+                    String raw = new String(conn.getInputStream().readAllBytes(),
+                            StandardCharsets.UTF_8);
+                    JSONArray array = new JSONArray(raw);
+                    CertificateFactory cf = CertificateFactory.getInstance("X.509");
+                    List<X509Certificate> roots = new ArrayList<>();
+                    for (int i = 0; i < array.length(); i++) {
+                        String pem = array.optString(i, "");
+                        if (pem.isEmpty()) continue;
+                        try {
+                            roots.add((X509Certificate) cf.generateCertificate(
+                                    new ByteArrayInputStream(pem.getBytes(StandardCharsets.UTF_8))));
+                        } catch (Exception ignored) {}
+                    }
+                    return roots.isEmpty() ? null : roots;
+                } finally {
+                    conn.disconnect();
+                }
+            });
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to fetch live attestation roots, using fallback anchors", e);
+            return null;
+        }
+    }
+
+    private boolean isOfficialKeyboxUnrevoked(
+            List<List<X509Certificate>> chains, boolean hasExistingKeybox) {
+        Set<String> serials = new HashSet<>();
+        for (List<X509Certificate> chain : chains) {
+            for (X509Certificate cert : chain) {
+                serials.add(cert.getSerialNumber().toString(16));
+                serials.add(cert.getSerialNumber().toString());
+            }
+        }
+        JSONObject entries = null;
+        try {
+            entries = runBounded(mNetworkExecutor, () -> {
+                HttpURLConnection conn = openFreshConnection(ATTESTATION_REVOCATION_URL);
+                try {
+                    if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) return null;
+                    String raw = new String(conn.getInputStream().readAllBytes(),
+                            StandardCharsets.UTF_8);
+                    return new JSONObject(raw).optJSONObject("entries");
+                } finally {
+                    conn.disconnect();
+                }
+            });
+        } catch (Exception e) {
+            Log.w(TAG, "Official keybox revocation check failed", e);
+        }
+
+        if (entries == null) {
+            if (hasExistingKeybox) {
+                Log.w(TAG, "Could not verify revocation status of official keybox, keeping current one");
+                return false;
+            }
+            return true;
+        }
+
+        for (String serial : serials) {
+            JSONObject entry = entries.optJSONObject(serial);
+            if (entry == null) continue;
+            String status = entry.optString("status", "").toUpperCase(Locale.US);
+            if ("REVOKED".equals(status) || "SUSPENDED".equals(status)) {
+                Log.w(TAG, "Official keybox certificate " + serial + " is " + status
+                        + ", refusing installation");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static HttpURLConnection openFreshConnection(String baseUrl) throws Exception {
+        String busted = baseUrl + (baseUrl.indexOf('?') >= 0 ? "&" : "?")
+                + "_=" + System.nanoTime();
+        HttpURLConnection conn = (HttpURLConnection) new URL(busted).openConnection();
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout(10_000);
+        conn.setRequestProperty("Cache-Control", "max-age=0");
+        conn.setRequestProperty("Accept-Encoding", "identity");
+        return conn;
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) sb.append(String.format(Locale.US, "%02X", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /**
@@ -1171,8 +1403,13 @@ public class AxSpoofManager implements IAxSpoofManager {
 
     @Override
     public String getPifConfig() {
-        if (!mActivated) return null;
+        if (!mActivated || !mPifOn) return null;
         return getCached(Settings.Secure.SPOOF_PIF_CONFIG);
+    }
+
+    private boolean readPifOn() {
+        return Settings.System.getIntForUser(
+                mResolver, PIF_ENABLED_KEY, 1, UserHandle.USER_SYSTEM) != 0;
     }
 
     @Override

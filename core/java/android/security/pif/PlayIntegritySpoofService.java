@@ -150,6 +150,13 @@ public final class PlayIntegritySpoofService {
         mLastLoadAttempt = SystemClock.uptimeMillis();
         mBuildFields.clear();
         mConfigLoaded = false;
+        mVerboseLogs = 0;
+        mSpoofBuild = true;
+        mSpoofProvider = false;
+        mSpoofSignature = false;
+        mSpoofVendingFinger = "0";
+        mSpoofVendingSdk = 0;
+        mDebug = false;
 
         IActivityManager am = ActivityManager.getService();
         if (am == null) {
@@ -819,6 +826,23 @@ public final class PlayIntegritySpoofService {
     public boolean isSpoofBuildEnabled() {
         ensureLoaded();
         return mSpoofBuild && mConfigLoaded;
+    }
+
+    /**
+     * Whether PIF is actively spoofing Build fields for {@code processName}.
+     * Used by PixelPropsUtils and GamePropsSpoofService so they do not overwrite
+     * an active PIF profile (e.g. when GMS is selected as a PixelProps target).
+     */
+    public boolean isActivelySpoofingProcess(String processName) {
+        if (isDroidGuard(processName)) {
+            return isSpoofBuildEnabled();
+        }
+        if (isVending(processName)) {
+            ensureLoaded();
+            return mConfigLoaded
+                    && (mSpoofVendingSdk > 0 || resolveVendingFingerprint() != null);
+        }
+        return false;
     }
 
     public byte[] getRomSignatureBytes() {

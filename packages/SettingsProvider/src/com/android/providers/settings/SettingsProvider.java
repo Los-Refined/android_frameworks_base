@@ -640,6 +640,13 @@ public class SettingsProvider extends ContentProvider {
     }
 
     private String getHideDeveloperStatusValue(String name, int userId) {
+        synchronized (mLock) {
+            return getHideDeveloperStatusValueLocked(name, userId);
+        }
+    }
+
+    @GuardedBy("mLock")
+    private String getHideDeveloperStatusValueLocked(String name, int userId) {
         if (name == null) return null;
         if (!Settings.Global.ADB_ENABLED.equals(name)
                 && !Settings.Global.ADB_WIFI_ENABLED.equals(name)
@@ -657,8 +664,13 @@ public class SettingsProvider extends ContentProvider {
                 || callingPackage.startsWith("com.google.android.")) {
             return null;
         }
-        Setting hiddenSetting = getSecureSetting(
-                Settings.Secure.HIDE_DEVELOPER_STATUS, userId, Context.DEVICE_ID_DEFAULT);
+        final int resolvedUserId = (userId == UserHandle.USER_CURRENT || userId < 0)
+                ? UserHandle.getCallingUserId() : userId;
+        final int owningUserId = resolveOwningUserIdForSecureSetting(
+                resolvedUserId, Settings.Secure.HIDE_DEVELOPER_STATUS);
+        Setting hiddenSetting = mSettingsRegistry.getSettingLocked(
+                SETTINGS_TYPE_SECURE, owningUserId, Context.DEVICE_ID_DEFAULT,
+                Settings.Secure.HIDE_DEVELOPER_STATUS);
         if (hiddenSetting == null || TextUtils.isEmpty(hiddenSetting.getValue())) {
             return null;
         }
@@ -1609,7 +1621,10 @@ public class SettingsProvider extends ContentProvider {
                 if (setting == null || setting.isNull()) {
                     continue;
                 }
-                String value = getEffectiveValue(setting, sReadableGlobalSettingsWithRedactedValue);
+                String value = getHideDeveloperStatusValueLocked(name, UserHandle.getCallingUserId());
+                if (value == null) {
+                    value = getEffectiveValue(setting, sReadableGlobalSettingsWithRedactedValue);
+                }
                 appendSettingToCursor(result, String.valueOf(setting.getId()), setting.getName(),
                         value, String.valueOf(setting.isValuePreservedInRestore()));
             }

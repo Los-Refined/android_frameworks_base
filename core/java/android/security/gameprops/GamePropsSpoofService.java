@@ -17,6 +17,7 @@
 package android.security.gameprops;
 
 import android.app.ActivityManager;
+import android.app.Application;
 import android.app.IActivityManager;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -24,6 +25,7 @@ import android.os.Build;
 import android.os.Process;
 import android.os.RemoteException;
 import android.provider.Settings;
+import android.security.pif.PlayIntegritySpoofService;
 import android.text.TextUtils;
 import android.util.JsonReader;
 import android.util.Log;
@@ -309,6 +311,10 @@ public final class GamePropsSpoofService {
     public void applyPerAppSpoofFromContext(Context context) {
         if (context == null) return;
         if (Process.isIsolated()) return;
+        if (PlayIntegritySpoofService.getInstance()
+                .isActivelySpoofingProcess(Application.getProcessName())) {
+            return;
+        }
         String packageName = context.getPackageName();
         if (TextUtils.isEmpty(packageName)) return;
         // Source 1 already applied — don't double-spoof

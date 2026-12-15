@@ -73,17 +73,10 @@ constructor(
     }
 
     private fun shouldCaptureSecureContent(): Boolean {
-        val resolver = context.contentResolver
-        val hideScreenCaptureStatus = Settings.Global.getInt(
-            resolver,
-            Settings.Global.HIDE_SCREEN_CAPTURE_STATUS,
-            0,
-        )
-        val ignoreSecureWindows = Settings.Global.getInt(
-            resolver,
+        return Settings.Global.getInt(
+            context.contentResolver,
             Settings.Global.WINDOW_IGNORE_SECURE,
             0,
-        )
-        return hideScreenCaptureStatus == 1 || ignoreSecureWindows == 1
+        ) == 1
     }
 }

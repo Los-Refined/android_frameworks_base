@@ -37,6 +37,7 @@ import android.os.Process;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.security.pif.PlayIntegritySpoofService;
 import android.util.ArraySet;
 import android.util.Log;
 
@@ -254,6 +255,11 @@ public final class PixelPropsUtils {
         }
 
         sProcessName = processName;
+
+        if (PlayIntegritySpoofService.getInstance().isActivelySpoofingProcess(processName)) {
+            dlog("Skipping PixelProps for PIF-spoofed process: " + processName);
+            return;
+        }
 
         init(context);
 
