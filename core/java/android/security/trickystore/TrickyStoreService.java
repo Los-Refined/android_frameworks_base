@@ -574,6 +574,15 @@ public class TrickyStoreService {
         }
     }
 
+    /** Records that KeyMint has no usable attestation keys for this boot. */
+    public void noteAttestationKeysMissing() {
+        synchronized (this) {
+            mTeeBroken = true;
+            mTeeCheckedAtMs = System.currentTimeMillis();
+            AttestationUtils.setTeeBroken(true);
+        }
+    }
+
     private void checkKeyboxRevocation(String xml) {
         long now = System.currentTimeMillis();
         if (now - mLastRevocationCheckMs < REVOCATION_CHECK_COOLDOWN_MS) {
@@ -762,6 +771,18 @@ public class TrickyStoreService {
             // one the fallback would emit a key that chains to nothing.
             if (mode == Mode.GENERATE) return hasKeyboxes();
             if (mode == Mode.AUTO && hasKeyboxes() && isTeeBroken()) return true;
+        }
+        return false;
+    }
+
+    /** Returns whether any package in the UID is configured for attestation handling. */
+    public boolean isAttestationTarget(int callingUid, String[] packages) {
+        if (packages == null) return false;
+        maybeRefreshTargets();
+        for (String pkg : packages) {
+            if (pkg == null || XPOSED_PACKAGES.contains(pkg)) continue;
+            Mode mode = mPackageModes.get(pkg);
+            if (mode != null && mode != Mode.SKIP) return true;
         }
         return false;
     }

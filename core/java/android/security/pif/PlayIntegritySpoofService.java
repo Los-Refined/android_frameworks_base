@@ -538,6 +538,17 @@ public final class PlayIntegritySpoofService {
                 || isNetflix(processName);
     }
 
+    /** Blocks certificate-chain inspection by DroidGuard, matching the custom keystore SPI. */
+    public static boolean shouldBlockCertificateChain() {
+        for (StackTraceElement element : Thread.currentThread().getStackTrace()) {
+            if (element.getClassName().toLowerCase(Locale.US).contains("droidguard")) {
+                Log.w(TAG, "DroidGuard invoked engineGetCertificateChain; throwing exception");
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isSnapchat(String processName) {
         return SNAPCHAT_PACKAGE.equals(processName)
                 || (processName != null && processName.startsWith(SNAPCHAT_PACKAGE + ":"));
