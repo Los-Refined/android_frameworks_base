@@ -9,21 +9,38 @@ import android.content.pm.Signature;
 import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
-import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.text.TextUtils;
+import android.util.ArraySet;
 import android.util.Base64;
 import android.util.JsonReader;
 import android.util.Log;
 
-import com.android.internal.util.android.PixelDeviceRepository;
-
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.StringReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.security.Key;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.KeyStoreSpi;
+import java.security.NoSuchAlgorithmException;
+import java.security.Provider;
+import java.security.Security;
+import java.security.UnrecoverableKeyException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -33,12 +50,97 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class PlayIntegritySpoofService {
     private static final String TAG = "PIF";
 
-    // Minimum gap between lazy config load retries (see ensureLoaded()).
-    private static final long LOAD_RETRY_INTERVAL_MS = 5000;
-
     private static final String DROIDGUARD_PACKAGE = "com.google.android.gms.unstable";
     private static final String VENDING_PACKAGE = "com.android.vending";
     private static final String GMS_PACKAGE = "com.google.android.gms";
+    private static final String GPHOTOS_PACKAGE = "com.google.android.apps.photos";
+    private static final String SNAPCHAT_PACKAGE = "com.snapchat.android";
+    private static final String NETFLIX_PACKAGE = "com.netflix.mediaclient";
+
+    private static final long LOAD_RETRY_INTERVAL_MS = 5000;
+
+    private static final Map<String, Object> PIXEL_XL_PROPS = Map.of(
+        "BRAND", "google",
+        "MANUFACTURER", "Google",
+        "DEVICE", "marlin",
+        "PRODUCT", "marlin",
+        "HARDWARE", "marlin",
+        "ID", "QP1A.191005.007.A3",
+        "MODEL", "Pixel XL",
+        "FINGERPRINT", "google/marlin/marlin:10/QP1A.191005.007.A3/5972272:user/release-keys"
+    );
+
+    private static final ArraySet<String> PRIV_PKGS = new ArraySet<>();
+    private static final ArraySet<String> FEATURES_PIXEL = new ArraySet<>();
+    private static final ArraySet<String> FEATURES_PIXEL_OTHERS = new ArraySet<>();
+    private static final ArraySet<String> FEATURES_TENSOR = new ArraySet<>();
+    private static final ArraySet<String> FEATURES_NEXUS = new ArraySet<>();
+
+    static {
+        Collections.addAll(FEATURES_PIXEL,
+                "com.google.android.apps.photos.PIXEL_2019_PRELOAD",
+                "com.google.android.apps.photos.PIXEL_2019_MIDYEAR_PRELOAD",
+                "com.google.android.apps.photos.PIXEL_2018_PRELOAD",
+                "com.google.android.apps.photos.PIXEL_2017_PRELOAD",
+                "com.google.android.feature.PIXEL_2021_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2020_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2020_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2019_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2019_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2018_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2017_EXPERIENCE",
+                "com.google.android.feature.PIXEL_EXPERIENCE",
+                "com.google.android.feature.GOOGLE_BUILD",
+                "com.google.android.feature.GOOGLE_EXPERIENCE"
+        );
+
+        Collections.addAll(FEATURES_PIXEL_OTHERS,
+                "com.google.android.feature.ASI",
+                "com.google.android.feature.ANDROID_ONE_EXPERIENCE",
+                "com.google.android.feature.GOOGLE_FI_BUNDLED",
+                "com.google.android.feature.LILY_EXPERIENCE",
+                "com.google.android.feature.TURBO_PRELOAD",
+                "com.google.android.feature.WELLBEING",
+                "com.google.lens.feature.IMAGE_INTEGRATION",
+                "com.google.lens.feature.CAMERA_INTEGRATION",
+                "com.google.photos.trust_debug_certs",
+                "com.google.android.feature.AER_OPTIMIZED",
+                "com.google.android.feature.NEXT_GENERATION_ASSISTANT",
+                "android.software.game_service",
+                "com.google.android.feature.EXCHANGE_6_2",
+                "com.google.android.apps.dialer.call_recording_audio",
+                "com.google.android.apps.dialer.SUPPORTED"
+        );
+
+        Collections.addAll(FEATURES_TENSOR,
+                "com.google.android.feature.PIXEL_2026_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2026_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2025_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2025_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2024_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2024_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2023_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2023_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2022_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2022_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2021_EXPERIENCE"
+        );
+
+        Collections.addAll(FEATURES_NEXUS,
+                "com.google.android.apps.photos.NEXUS_PRELOAD",
+                "com.google.android.apps.photos.nexus_preload",
+                "com.google.android.feature.PIXEL_EXPERIENCE",
+                "com.google.android.feature.GOOGLE_BUILD",
+                "com.google.android.feature.GOOGLE_EXPERIENCE"
+        );
+
+        Collections.addAll(PRIV_PKGS,
+                "com.google.android.googlequicksearchbox",
+                "com.google.android.apps.photos",
+                "com.google.android.apps.pixel.agent",
+                "com.google.android.apps.pixel.creativeassistant"
+        );
+    }
 
     private static final String ROM_SIGNATURE_DATA = "MIIFyTCCA7GgAwIBAgIVALyxxl+zDS9SL68SzOr48309eAZyMA0GCSqGSIb3DQEBCwUAMHQxCzAJ" +
             "BgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQHEw1Nb3VudGFpbiBWaWV3MRQw" +
@@ -82,22 +184,14 @@ public final class PlayIntegritySpoofService {
 
     private volatile int mVerboseLogs = 0;
     private volatile boolean mSpoofBuild = true;
-    // Off unless the config asks for it. Upstream defaults this to on, but it makes
-    // DroidGuard's getCertificateChain() throw, which would bypass the keybox
-    // attestation done in AndroidKeyStoreSpi for a device that has one.
+    private volatile boolean mSpoofProps = true;
     private volatile boolean mSpoofProvider = false;
     private volatile boolean mSpoofSignature = false;
-    // Replaces the old all-or-nothing "spoofVendingBuild" boolean. This now matches
-    // upstream PlayIntegrityFork semantics: "0"/empty = disabled (default), "1"/"true" =
-    // spoof the configured FINGERPRINT field only, or any other value = use that literal
-    // string as a custom FINGERPRINT to serve to Play Store instead of the DroidGuard one.
-    private volatile String mSpoofVendingFinger = "0";
-    // 0 = disabled, 1 = spoof Play Store's SDK_INT to 32, N > 1 = spoof it to N.
-    // Never raises SDK_INT above the real one.
-    private volatile int mSpoofVendingSdk = 0;
-    // Set once spoofProvider() has armed the DroidGuard certificate-chain block in
-    // this process. Static so AndroidKeyStoreSpi can check it without an instance.
-    private static volatile boolean sBlockCertificateChain = false;
+    private volatile boolean mSpoofVendingBuild = true;
+    private volatile boolean mSpoofVendingSdk = false;
+    private volatile boolean mSpoofPhotos = false;
+    private volatile boolean mSpoofNetflix = false;
+    private volatile boolean mSpoofSnapchat = false;
     private volatile boolean mDebug = false;
 
     /** Build fields that have a *_FOR_ATTESTATION twin read by KeyMint attestation. */
@@ -106,70 +200,79 @@ public final class PlayIntegritySpoofService {
     };
 
     private final Map<String, String> mBuildFields = new ConcurrentHashMap<>();
+    private final Map<String, String> mSystemProps = new ConcurrentHashMap<>();
 
+    private volatile String mDeviceInitialSdkInt = "";
     private volatile boolean mConfigLoaded = false;
     private volatile boolean mSignatureSpoofed = false;
-    private volatile boolean mLoadFailureLogged = false;
-    private volatile long mLastLoadAttempt = 0;
+    private volatile boolean mProviderSpoofed = false;
+    private volatile boolean mPropsSpoofed = false;
+
+    private final Object mLoadLock = new Object();
+    private long mLastLoadAttempt = 0;
+    private boolean mLoadFailureLogged = false;
 
     private PlayIntegritySpoofService() {}
 
     public static synchronized PlayIntegritySpoofService getInstance() {
         if (sInstance == null) {
             sInstance = new PlayIntegritySpoofService();
-            sInstance.loadConfig();
         }
         return sInstance;
     }
 
-    /**
-     * Retries loadConfig() when the config isn't loaded yet, at most once per
-     * {@link #LOAD_RETRY_INTERVAL_MS}. A single attempt in getInstance() can run
-     * before ActivityManager or Settings.Secure are ready, which would otherwise
-     * leave the process unspoofed for its whole lifetime. In system_server it
-     * waits for boot to complete first.
-     */
+    private static boolean canLoadNow() {
+        if (ActivityThread.isSystem()) {
+            return "1".equals(SystemProperties.get("sys.boot_completed"));
+        }
+        return true;
+    }
+
     private void ensureLoaded() {
-        if (mConfigLoaded || !canLoadNow()) return;
-        synchronized (this) {
+        if (mConfigLoaded) return;
+        if (!canLoadNow()) return;
+        synchronized (mLoadLock) {
             if (mConfigLoaded) return;
             final long now = SystemClock.uptimeMillis();
             if (mLastLoadAttempt != 0 && now - mLastLoadAttempt < LOAD_RETRY_INTERVAL_MS) {
                 return;
             }
-            loadConfig();
+            mLastLoadAttempt = now;
+            loadConfigInternal();
         }
     }
 
-    private static boolean canLoadNow() {
-        return !ActivityThread.isSystem()
-                || "1".equals(SystemProperties.get("sys.boot_completed"));
-    }
-
-    public synchronized void loadConfig() {
-        mLastLoadAttempt = SystemClock.uptimeMillis();
-        mBuildFields.clear();
-        mConfigLoaded = false;
-        mVerboseLogs = 0;
-        mSpoofBuild = true;
-        mSpoofProvider = false;
-        mSpoofSignature = false;
-        mSpoofVendingFinger = "0";
-        mSpoofVendingSdk = 0;
-        mDebug = false;
-
-        IActivityManager am = ActivityManager.getService();
-        if (am == null) {
-            if (!mLoadFailureLogged) {
-                mLoadFailureLogged = true;
-                Log.w(TAG, "ActivityManager not ready, skipping PIF config load");
-            }
+    private void loadConfigInternal() {
+        IActivityManager service = ActivityManager.getService();
+        if (service == null) {
             return;
         }
 
         String content;
         try {
-            content = am.getSpoofPifConfig();
+            content = service.getSpoofPifConfig();
+            // Los-Refined stores per-app toggles in Settings.Secure (PI_* keys), not IActivityManager.
+            try {
+                android.content.ContentResolver cr = null;
+                android.app.Application app = android.app.ActivityThread.currentApplication();
+                if (app != null) cr = app.getContentResolver();
+                if (cr != null) {
+                    String spoofPhotos = android.provider.Settings.Secure.getString(cr, android.provider.Settings.Secure.PI_PHOTOS_SPOOF);
+                    String spoofNetflix = android.provider.Settings.Secure.getString(cr, android.provider.Settings.Secure.PI_NETFLIX_SPOOF);
+                    String spoofSnapchat = android.provider.Settings.Secure.getString(cr, android.provider.Settings.Secure.PI_SNAPCHAT_SPOOF);
+                    mSpoofPhotos = spoofPhotos == null || "1".equals(spoofPhotos) || "true".equalsIgnoreCase(spoofPhotos);
+                    mSpoofNetflix = "1".equals(spoofNetflix) || "true".equalsIgnoreCase(spoofNetflix);
+                    mSpoofSnapchat = "1".equals(spoofSnapchat) || "true".equalsIgnoreCase(spoofSnapchat);
+                } else {
+                    mSpoofPhotos = true;
+                    mSpoofNetflix = false;
+                    mSpoofSnapchat = false;
+                }
+            } catch (Throwable t) {
+                mSpoofPhotos = true;
+                mSpoofNetflix = false;
+                mSpoofSnapchat = false;
+            }
         } catch (Throwable e) {
             if (!mLoadFailureLogged) {
                 mLoadFailureLogged = true;
@@ -177,16 +280,31 @@ public final class PlayIntegritySpoofService {
             }
             return;
         }
+        mLoadFailureLogged = false;
 
         if (content == null || content.isEmpty()) {
-            if (!mLoadFailureLogged) {
-                mLoadFailureLogged = true;
-                Log.w(TAG, "No PIF config in Settings.Secure");
-            }
+            mBuildFields.clear();
+            mSystemProps.clear();
+            mDeviceInitialSdkInt = "";
+            mConfigLoaded = false;
+            if (mVerboseLogs > 0) Log.w(TAG, "No PIF config in Settings.Secure");
             return;
         }
 
+        mVerboseLogs = 0;
+        mSpoofBuild = true;
+        mSpoofProps = true;
+        mSpoofProvider = false;
+        mSpoofSignature = false;
+        mSpoofVendingBuild = true;
+        mSpoofVendingSdk = false;
+        mDebug = false;
+        mDeviceInitialSdkInt = "";
+
         try {
+            mBuildFields.clear();
+            mSystemProps.clear();
+
             String trimmed = content.trim();
             if (trimmed.startsWith("{")) {
                 parseJson(content);
@@ -194,8 +312,10 @@ public final class PlayIntegritySpoofService {
                 parseProp(content);
             }
 
-            deriveFieldsFromFingerprint();
-            deriveSecurityPatchAndInitialSdk();
+            String fingerprint = mBuildFields.get("FINGERPRINT");
+            if (fingerprint != null && !fingerprint.isEmpty()) {
+                expandFingerprint(fingerprint);
+            }
 
             for (String key : ATTESTATION_ID_KEYS) {
                 String value = mBuildFields.get(key);
@@ -204,62 +324,18 @@ public final class PlayIntegritySpoofService {
                 }
             }
 
-            mLoadFailureLogged = false;
+            if (mBuildFields.isEmpty() && mSystemProps.isEmpty()) {
+                mConfigLoaded = false;
+                Log.w(TAG, "PIF config contains no usable fields, ignoring");
+                return;
+            }
+
             mConfigLoaded = true;
-            Log.i(TAG, "PIF config loaded, fields=" + mBuildFields.size());
+            Log.i(TAG, "PIF config loaded, fields=" + mBuildFields.size()
+                    + ", props=" + mSystemProps.size());
         } catch (Throwable e) {
             Log.e(TAG, "Failed to load PIF config", e);
         }
-    }
-
-    /**
-     * Fills BRAND / PRODUCT / DEVICE / ID / INCREMENTAL / TYPE / TAGS / RELEASE from
-     * FINGERPRINT when the config doesn't set them, like PIF's migrate.sh does.
-     * Without this DroidGuard sees the spoofed FINGERPRINT next to the ROM's own
-     * Build fields, which is easy to cross-check.
-     * Format: brand/product/device:release/id/incremental:type/tags
-     */
-    private void deriveFieldsFromFingerprint() {
-        String fp = mBuildFields.get("FINGERPRINT");
-        if (fp == null) return;
-        int colon = fp.indexOf(':');
-        if (colon < 0) return;
-        String[] head = fp.substring(0, colon).split("/");
-        String[] rest = fp.substring(colon + 1).split("/");
-        if (rest.length < 4) return;
-        String[] incrementalAndType = rest[2].split(":");
-        if (incrementalAndType.length != 2) return;
-        // PIF's default pif.prop only carries FINGERPRINT, MANUFACTURER, MODEL and
-        // SECURITY_PATCH, so BRAND/PRODUCT/DEVICE have to come from the fingerprint too.
-        if (head.length == 3) {
-            mBuildFields.putIfAbsent("BRAND", head[0]);
-            mBuildFields.putIfAbsent("PRODUCT", head[1]);
-            mBuildFields.putIfAbsent("DEVICE", head[2]);
-        }
-        // A Canary fingerprint says CANARY here, which isn't a release; keep a numeric one.
-        final String release = PixelDeviceRepository.releaseFromFingerprint(fp);
-        if (release != null) mBuildFields.putIfAbsent("RELEASE", release);
-        mBuildFields.putIfAbsent("ID", rest[1]);
-        mBuildFields.putIfAbsent("INCREMENTAL", incrementalAndType[0]);
-        mBuildFields.putIfAbsent("TYPE", incrementalAndType[1]);
-        mBuildFields.putIfAbsent("TAGS", rest[3]);
-    }
-
-    /**
-     * Keeps SECURITY_PATCH and DEVICE_INITIAL_SDK_INT in step with the spoofed
-     * profile, matching what AxSpoofManager stages for bionic. A missing patch is
-     * taken from the build ID, and a known Pixel codename always gets its own launch
-     * SDK rather than a stale configured one.
-     */
-    private void deriveSecurityPatchAndInitialSdk() {
-        if (TextUtils.isEmpty(mBuildFields.get("SECURITY_PATCH"))) {
-            final String patch = PixelDeviceRepository.securityPatchFromBuildId(
-                    mBuildFields.get("ID"));
-            if (patch != null) mBuildFields.put("SECURITY_PATCH", patch);
-        }
-        final String sdk = PixelDeviceRepository.resolveInitialSdkInt(
-                mBuildFields.get("DEVICE"), mBuildFields.get("DEVICE_INITIAL_SDK_INT"));
-        if (sdk != null) mBuildFields.put("DEVICE_INITIAL_SDK_INT", sdk);
     }
 
     private void parseProp(String content) {
@@ -301,6 +377,11 @@ public final class PlayIntegritySpoofService {
                     case NULL:
                         reader.nextNull();
                         continue;
+                    case BEGIN_OBJECT:
+                    case BEGIN_ARRAY:
+                        if (mVerboseLogs > 0) Log.d(TAG, "Skipping nested value for " + key);
+                        reader.skipValue();
+                        continue;
                     default:
                         value = reader.nextString();
                         break;
@@ -327,7 +408,7 @@ public final class PlayIntegritySpoofService {
                 mSpoofBuild = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
             case "spoofProps":
-                // Read by AxSpoofManager, which stages the prop overrides for bionic.
+                mSpoofProps = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
             case "spoofProvider":
                 mSpoofProvider = "1".equals(value) || "true".equalsIgnoreCase(value);
@@ -335,50 +416,155 @@ public final class PlayIntegritySpoofService {
             case "spoofSignature":
                 mSpoofSignature = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
-            case "spoofVendingFinger":
-                mSpoofVendingFinger = value;
-                break;
             case "spoofVendingBuild":
-                // Deprecated key from before this service matched upstream's
-                // FINGERPRINT-only vending spoof. Only honored as a fallback if
-                // spoofVendingFinger hasn't already been set by this config.
-                if ("0".equals(mSpoofVendingFinger)
-                        && ("1".equals(value) || "true".equalsIgnoreCase(value))) {
-                    Log.w(TAG, "spoofVendingBuild is deprecated, treating as spoofVendingFinger=1");
-                    mSpoofVendingFinger = "1";
-                }
+                mSpoofVendingBuild = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
             case "spoofVendingSdk":
-                mSpoofVendingSdk = parseVendingSdk(value);
+                mSpoofVendingSdk = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
             case "DEBUG":
                 mDebug = "1".equals(value) || "true".equalsIgnoreCase(value);
                 break;
+            case "DEVICE_INITIAL_SDK_INT":
+                mDeviceInitialSdkInt = value;
+                break;
             default:
-                // "*.build.id" style keys are system prop overrides. AxSpoofManager
-                // stages those for bionic, they are not Build fields.
-                if (!key.contains(".") && !key.startsWith("*")) {
+                if (key.contains(".") || key.startsWith("*")) {
+                    mSystemProps.put(key, value);
+                } else {
                     mBuildFields.put(key, value);
                 }
                 break;
         }
     }
 
-    private static int parseVendingSdk(String value) {
-        if ("true".equalsIgnoreCase(value)) return 1;
-        try {
-            return Math.max(0, Integer.parseInt(value));
-        } catch (NumberFormatException e) {
-            return 0;
+    private void expandFingerprint(String fingerprint) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (int i = 0; i < fingerprint.length(); i++) {
+            char ch = fingerprint.charAt(i);
+            if (ch == '/' || ch == ':') {
+                parts.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(ch);
+            }
+        }
+        parts.add(current.toString());
+
+        String[] keys = {
+            "BRAND", "PRODUCT", "DEVICE", "RELEASE", "ID", "INCREMENTAL", "TYPE", "TAGS"
+        };
+        for (int i = 0; i < keys.length && i < parts.size(); i++) {
+            String val = parts.get(i);
+            if (val.isEmpty()) continue;
+            // A Canary fingerprint carries the literal "CANARY" where the Android
+            // release goes, which no app can read as a version. Keep a numeric
+            // release (ROM's own) instead.
+            if ("RELEASE".equals(keys[i])) {
+                val = releaseFromFingerprint(fingerprint);
+                if (val == null) continue;
+            }
+            mBuildFields.put(keys[i], val);
         }
     }
 
+    /**
+     * Android release to report for a fingerprint (brand/product/device:release/id/...).
+     * A Canary fingerprint carries the literal "CANARY" where the release goes, which no
+     * app can read as a version, so that case takes this ROM's own release instead. Null
+     * when there is neither.
+     */
+    private static String releaseFromFingerprint(String fingerprint) {
+        if (fingerprint != null) {
+            final int colon = fingerprint.indexOf(':');
+            final int slash = colon < 0 ? -1 : fingerprint.indexOf('/', colon + 1);
+            if (slash > colon + 1) {
+                final String release = fingerprint.substring(colon + 1, slash);
+                if (!"CANARY".equalsIgnoreCase(release)) return release;
+            }
+        }
+        final String own = Build.VERSION.RELEASE;
+        return (own == null || own.isEmpty()) ? null : own;
+    }
+    private static String resolveDeviceInitialSdk(String device, String configuredSdk) {
+        if (configuredSdk != null && !configuredSdk.isEmpty()) {
+            return configuredSdk;
+        }
+        if (device != null) {
+            switch (device) {
+                case "oriole":
+                case "raven":
+                    return "31";
+                case "bluejay":
+                    return "32";
+                case "panther":
+                case "cheetah":
+                case "lynx":
+                case "felix":
+                case "tangorpro":
+                    return "33";
+                case "shiba":
+                case "husky":
+                case "akita":
+                case "tokay":
+                case "caiman":
+                case "komodo":
+                case "comet":
+                    return "34";
+                case "tegu":
+                    return "35";
+                case "frankel":
+                case "blazer":
+                case "mustang":
+                case "rango":
+                case "stallion":
+                    return "36";
+                case "cubs":
+                case "grizzly":
+                case "kodiak":
+                case "yogi":
+                    return "37";
+                default:
+                    break;
+            }
+        }
+        return "32";
+    }
+    public static boolean isTargetProcess(String processName) {
+        return DROIDGUARD_PACKAGE.equals(processName)
+                || VENDING_PACKAGE.equals(processName)
+                || isSnapchat(processName)
+                || isNetflix(processName);
+    }
+
+    public static boolean isSnapchat(String processName) {
+        return SNAPCHAT_PACKAGE.equals(processName)
+                || (processName != null && processName.startsWith(SNAPCHAT_PACKAGE + ":"));
+    }
+
+    public static boolean isNetflix(String processName) {
+        return NETFLIX_PACKAGE.equals(processName)
+                || (processName != null && processName.startsWith(NETFLIX_PACKAGE + ":"));
+    }
+
+    public static boolean isPhotosPackage(String packageName) {
+        return TextUtils.equals(GPHOTOS_PACKAGE, packageName);
+    }
+
     public boolean shouldSpoof(String processName) {
-        if (!DROIDGUARD_PACKAGE.equals(processName) && !VENDING_PACKAGE.equals(processName)) {
+        if (!isTargetProcess(processName)) {
             return false;
         }
         ensureLoaded();
-        return mConfigLoaded;
+        if (isSnapchat(processName)) {
+            return mSpoofSnapchat;
+        }
+        if (isNetflix(processName)) {
+            return mSpoofNetflix;
+        }
+        if (!mConfigLoaded) return false;
+        return DROIDGUARD_PACKAGE.equals(processName) || VENDING_PACKAGE.equals(processName);
     }
 
     public boolean isGmsProcess(String dataDir) {
@@ -395,27 +581,45 @@ public final class PlayIntegritySpoofService {
     }
 
     public void spoofBuildFields(String processName) {
+        ensureLoaded();
+
         boolean isVending = isVending(processName);
         boolean isDroidGuard = isDroidGuard(processName);
+        boolean isSnap = isSnapchat(processName);
+        boolean isNflx = isNetflix(processName);
 
-        if (!isDroidGuard && !isVending) return;
+        if (!isDroidGuard && !isVending && !isSnap && !isNflx) return;
 
-        ensureLoaded();
+        if (isSnap) {
+            for (Map.Entry<String, Object> entry : PIXEL_XL_PROPS.entrySet()) {
+                spoofField(entry.getKey(), String.valueOf(entry.getValue()), "SNAP");
+            }
+            return;
+        }
+
+        if (isNflx) {
+            if (!mConfigLoaded) return;
+            if (!mSpoofVendingBuild) {
+                if (mVerboseLogs > 0) Log.d(TAG, "Vending/Netflix build spoofing disabled");
+                return;
+            }
+            for (Map.Entry<String, String> entry : mBuildFields.entrySet()) {
+                if ("SDK_INT".equals(entry.getKey())) continue;
+                spoofField(entry.getKey(), entry.getValue(), "NFLX");
+            }
+            return;
+        }
+
         if (!mConfigLoaded) return;
 
         if (isVending) {
-            // Like upstream, spoofing the SDK level replaces the FINGERPRINT spoof
-            // for Play Store rather than adding to it.
-            if (mSpoofVendingSdk > 0) {
+            if (mSpoofVendingBuild) {
+                for (Map.Entry<String, String> entry : mBuildFields.entrySet()) {
+                    spoofField(entry.getKey(), entry.getValue(), "PS");
+                }
+            } else if (mSpoofVendingSdk) {
                 spoofSdkInt();
-                return;
             }
-            String vendingFingerprint = resolveVendingFingerprint();
-            if (vendingFingerprint == null) {
-                if (mVerboseLogs > 0) Log.d(TAG, "Vending FINGERPRINT spoofing disabled");
-                return;
-            }
-            spoofField("FINGERPRINT", vendingFingerprint, "PS");
             return;
         }
 
@@ -424,78 +628,130 @@ public final class PlayIntegritySpoofService {
             return;
         }
 
+        reSpoofBuildFields();
+    }
+
+    public void reSpoofBuildFields() {
+        if (!mConfigLoaded || !mSpoofBuild) return;
         for (Map.Entry<String, String> entry : mBuildFields.entrySet()) {
             spoofField(entry.getKey(), entry.getValue(), "DG");
         }
     }
 
-    /**
-     * Resolves the FINGERPRINT value that should be spoofed to the Play Store
-     * (com.android.vending) process, based on the spoofVendingFinger setting.
-     * Returns null if vending fingerprint spoofing is disabled.
-     *
-     * spoofVendingFinger may be:
-     *   "0" / "false" / empty -> disabled (default)
-     *   "1" / "true"          -> use the same FINGERPRINT configured for DroidGuard
-     *   anything else          -> treated as a literal custom FINGERPRINT value
-     */
-    private String resolveVendingFingerprint() {
-        String setting = mSpoofVendingFinger;
-        if (setting == null || setting.isEmpty()
-                || "0".equals(setting) || "false".equalsIgnoreCase(setting)) {
-            return null;
+    public void spoofProperties() {
+        if (!mConfigLoaded || !mSpoofProps || mPropsSpoofed) return;
+
+        Map<String, String> props = new HashMap<>(mSystemProps);
+
+        props.putIfAbsent("init.svc.adbd", "stopped");
+        props.putIfAbsent("sys.usb.state", "mtp");
+
+        String initialSdk = resolveDeviceInitialSdk(
+                mBuildFields.get("DEVICE"), mDeviceInitialSdkInt);
+        if (initialSdk != null && !initialSdk.isEmpty()) {
+            props.putIfAbsent("ro.board.first_api_level", initialSdk);
+            props.putIfAbsent("ro.product.first_api_level", initialSdk);
         }
-        if ("1".equals(setting) || "true".equalsIgnoreCase(setting)) {
-            return mBuildFields.get("FINGERPRINT");
+        putPropIfPresent(props, "ro.build.fingerprint", mBuildFields.get("FINGERPRINT"));
+        putPropIfPresent(props, "ro.build.id", mBuildFields.get("ID"));
+        putPropIfPresent(props, "ro.product.device", mBuildFields.get("DEVICE"));
+        putPropIfPresent(props, "ro.product.name", mBuildFields.get("PRODUCT"));
+        putPropIfPresent(props, "ro.product.brand", mBuildFields.get("BRAND"));
+        putPropIfPresent(props, "ro.product.model", mBuildFields.get("MODEL"));
+        putPropIfPresent(props, "ro.product.manufacturer", mBuildFields.get("MANUFACTURER"));
+        putPropIfPresent(props, "ro.product.vendor.manufacturer", mBuildFields.get("MANUFACTURER"));
+        putPropIfPresent(props, "ro.product.vendor.brand", mBuildFields.get("BRAND"));
+        putPropIfPresent(props, "ro.product.vendor.device", mBuildFields.get("DEVICE"));
+        putPropIfPresent(props, "ro.product.vendor.name", mBuildFields.get("PRODUCT"));
+        putPropIfPresent(props, "ro.product.vendor.model", mBuildFields.get("MODEL"));
+        String securityPatch = mBuildFields.get("SECURITY_PATCH");
+        if (securityPatch != null) {
+            putPropIfPresent(props, "ro.build.version.security_patch", securityPatch);
+            putPropIfPresent(props, "ro.vendor.build.security_patch", securityPatch);
+            putPropIfPresent(props, "ro.system.build.security_patch", securityPatch);
         }
-        return setting;
+
+        if (props.isEmpty()) return;
+
+        String[] keys = new String[props.size()];
+        String[] values = new String[props.size()];
+        int idx = 0;
+        for (Map.Entry<String, String> entry : props.entrySet()) {
+            keys[idx] = entry.getKey();
+            values[idx] = entry.getValue();
+            idx++;
+        }
+
+        try {
+            boolean ok = nativeSpoofProperties(keys, values, mDebug || mVerboseLogs > 0);
+            if (ok) {
+                mPropsSpoofed = true;
+                Log.i(TAG, "Property area virtualization active (" + keys.length + " rules)");
+            } else {
+                Log.w(TAG, "Property area virtualization returned false");
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to run nativeSpoofProperties", t);
+        }
     }
 
-    /**
-     * Applies signature spoofing. Must be called with the current process name so
-     * this can be skipped for Play Store (com.android.vending); signature spoofing
-     * is only meaningful, and only safe, for DroidGuard's package-info checks.
-     */
-    public void spoofSignature(String processName) {
-        if (isVending(processName)) {
-            if (mVerboseLogs > 0) Log.d(TAG, "Signature spoofing skipped for Vending");
+    private static void putPropIfPresent(Map<String, String> map, String key, String value) {
+        if (value != null && !value.isEmpty()) {
+            map.putIfAbsent(key, value);
+        }
+    }
+
+    public void spoofProvider() {
+        if (!mConfigLoaded || !mSpoofProvider || mProviderSpoofed) return;
+
+        try {
+            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+            Field keyStoreSpiField = keyStore.getClass().getDeclaredField("keyStoreSpi");
+            keyStoreSpiField.setAccessible(true);
+            CustomKeyStoreSpi.sDelegate = (KeyStoreSpi) keyStoreSpiField.get(keyStore);
+            keyStoreSpiField.setAccessible(false);
+        } catch (Throwable t) {
+            Log.e(TAG, "Couldn't get keyStoreSpi field!", t);
             return;
         }
+
+        Provider provider = Security.getProvider("AndroidKeyStore");
+        if (provider == null) return;
+
+        Provider customProvider = new CustomProvider(provider);
+        Security.removeProvider("AndroidKeyStore");
+        Security.insertProviderAt(customProvider, 1);
+        mProviderSpoofed = true;
+        Log.i(TAG, "KeyStore provider spoofing enabled");
+    }
+
+    private static native boolean nativeSpoofProperties(
+            String[] keys, String[] values, boolean debug);
+
+    public void spoofSignature() {
         if (!mSpoofSignature || mSignatureSpoofed) return;
 
         Signature spoofedSignature = new Signature(Base64.decode(ROM_SIGNATURE_DATA, Base64.DEFAULT));
         Parcelable.Creator<PackageInfo> originalCreator = PackageInfo.CREATOR;
         Parcelable.Creator<PackageInfo> customCreator = new CustomPackageInfoCreator(originalCreator, spoofedSignature);
 
-        Field creatorField;
         try {
-            creatorField = findField(PackageInfo.class, "CREATOR");
-        } catch (Exception e) {
-            Log.e(TAG, "Couldn't find PackageInfo.CREATOR: " + e);
-            return;
-        }
-        try {
-            creatorField.setAccessible(true);
+            Field creatorField = findField(PackageInfo.class, "CREATOR");
             setStaticField(creatorField, customCreator);
         } catch (Exception e) {
             Log.e(TAG, "Couldn't replace PackageInfoCreator: " + e);
             return;
-        } finally {
-            creatorField.setAccessible(false);
         }
 
         try {
             Field cacheField = findField(PackageManager.class, "sPackageInfoCache");
             cacheField.setAccessible(true);
-            try {
-                Object cache = cacheField.get(null);
-                if (cache != null) {
-                    Method clearMethod = cache.getClass().getMethod("clear");
-                    clearMethod.invoke(cache);
-                }
-            } finally {
-                cacheField.setAccessible(false);
+            Object cache = cacheField.get(null);
+            if (cache != null) {
+                Method clearMethod = cache.getClass().getMethod("clear");
+                clearMethod.invoke(cache);
             }
+            cacheField.setAccessible(false);
         } catch (Exception e) {
             if (mDebug) Log.d(TAG, "Couldn't clear PackageInfoCache: " + e);
         }
@@ -503,12 +759,9 @@ public final class PlayIntegritySpoofService {
         try {
             Field creatorsField = findField(Parcel.class, "mCreators");
             creatorsField.setAccessible(true);
-            try {
-                Map<?, ?> mCreators = (Map<?, ?>) creatorsField.get(null);
-                if (mCreators != null) mCreators.clear();
-            } finally {
-                creatorsField.setAccessible(false);
-            }
+            Map<?, ?> mCreators = (Map<?, ?>) creatorsField.get(null);
+            if (mCreators != null) mCreators.clear();
+            creatorsField.setAccessible(false);
         } catch (Exception e) {
             if (mDebug) Log.d(TAG, "Couldn't clear Parcel mCreators: " + e);
         }
@@ -516,12 +769,9 @@ public final class PlayIntegritySpoofService {
         try {
             Field creatorsField = findField(Parcel.class, "sPairedCreators");
             creatorsField.setAccessible(true);
-            try {
-                Map<?, ?> sPairedCreators = (Map<?, ?>) creatorsField.get(null);
-                if (sPairedCreators != null) sPairedCreators.clear();
-            } finally {
-                creatorsField.setAccessible(false);
-            }
+            Map<?, ?> sPairedCreators = (Map<?, ?>) creatorsField.get(null);
+            if (sPairedCreators != null) sPairedCreators.clear();
+            creatorsField.setAccessible(false);
         } catch (Exception e) {
             if (mDebug) Log.d(TAG, "Couldn't clear Parcel sPairedCreators: " + e);
         }
@@ -642,11 +892,6 @@ public final class PlayIntegritySpoofService {
         }
     }
 
-    /**
-     * Writes a static field, falling back to Unsafe when ART refuses to set a
-     * static final one (e.g. Build.PRODUCT, Build.VERSION.SDK_INT). The write is
-     * read back so a silent no-op surfaces as an error instead of a false success.
-     */
     private static void setStaticField(Field field, Object value) throws Exception {
         field.setAccessible(true);
         try {
@@ -666,87 +911,61 @@ public final class PlayIntegritySpoofService {
     }
 
     private void spoofSdkInt() {
-        // Only called for Play Store, driven by spoofVendingSdk. The value is not
-        // taken from the config's SDK_INT field: that one belongs to DroidGuard's
-        // build fields.
-        int requestedSdk = mSpoofVendingSdk == 1 ? 32 : mSpoofVendingSdk;
-        int targetSdk = Math.min(Build.VERSION.SDK_INT, requestedSdk);
-
-        Field field;
         try {
-            field = Build.VERSION.class.getDeclaredField("SDK_INT");
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to spoof SDK_INT", e);
-            return;
-        }
-
-        field.setAccessible(true);
-        try {
+            Field field = Build.VERSION.class.getDeclaredField("SDK_INT");
+            field.setAccessible(true);
             int oldValue = field.getInt(null);
+            field.setAccessible(false);
+            int targetSdk = Math.min(oldValue, 32);
             if (oldValue != targetSdk) {
                 setStaticField(field, targetSdk);
-                Log.d(TAG + "/Java:DG", "[SDK_INT]: " + oldValue + " -> " + targetSdk);
+                Log.d(TAG + "/Java:PS", "[SDK_INT]: " + oldValue + " -> " + targetSdk);
             }
         } catch (Exception e) {
-            Log.e(TAG, "Failed to spoof SDK_INT", e);
-        } finally {
-            field.setAccessible(false);
+            Log.e(TAG, "Failed to spoof SDK_INT: " + e);
         }
     }
 
-    private void spoofField(String fieldName, String value, String logSuffix) {
+    private boolean spoofField(String fieldName, String value, String logSuffix) {
         if (value == null || value.isEmpty()) {
             if (mVerboseLogs > 0) Log.d(TAG, fieldName + " is empty, skipping");
-            return;
+            return false;
         }
 
-        Field field;
         try {
+            Field field;
+
             if (hasField(Build.class, fieldName)) {
                 field = Build.class.getDeclaredField(fieldName);
             } else if (hasField(Build.VERSION.class, fieldName)) {
                 field = Build.VERSION.class.getDeclaredField(fieldName);
             } else {
                 if (mVerboseLogs > 1) Log.d(TAG, "Field not found: " + fieldName);
-                return;
+                return false;
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to locate field " + fieldName, e);
-            return;
-        }
 
-        field.setAccessible(true);
-        try {
+            field.setAccessible(true);
             String oldValue = String.valueOf(field.get(null));
+            field.setAccessible(false);
 
             if (value.equals(oldValue)) {
                 if (mVerboseLogs > 2) Log.d(TAG, "[" + fieldName + "]: " + value + " (unchanged)");
-                return;
+                return true;
             }
 
-            Class<?> fieldType = field.getType();
-            Object newValue;
-
-            if (fieldType == String.class) {
-                newValue = value;
-            } else if (fieldType == int.class) {
-                newValue = Integer.parseInt(value);
-            } else if (fieldType == long.class) {
-                newValue = Long.parseLong(value);
-            } else if (fieldType == boolean.class) {
-                newValue = Boolean.parseBoolean(value);
-            } else {
-                Log.w(TAG, "Unsupported field type: " + fieldType);
-                return;
+            if (field.getType() != String.class) {
+                return false;
             }
 
-            setStaticField(field, newValue);
-            Log.d(TAG + "/Java:" + logSuffix, "[" + fieldName + "]: " + oldValue + " -> " + value);
+            setStaticField(field, value);
 
+            if (mVerboseLogs > 0 || mDebug) {
+                Log.d(TAG + "/Java:" + logSuffix, "[" + fieldName + "]: " + oldValue + " -> " + value);
+            }
+            return true;
         } catch (Exception e) {
-            Log.e(TAG, "Failed to spoof " + fieldName, e);
-        } finally {
-            field.setAccessible(false);
+            Log.e(TAG, "Failed to spoof " + fieldName + ": " + e);
+            return false;
         }
     }
 
@@ -755,6 +974,24 @@ public final class PlayIntegritySpoofService {
             if (f.getName().equals(fieldName)) return true;
         }
         return false;
+    }
+
+    public String getSpoofedProperty(String key) {
+        if (key == null) return null;
+        ensureLoaded();
+        if (!mSpoofProps || !mConfigLoaded) return null;
+
+        String value = mSystemProps.get(key);
+        if (value != null) return value;
+
+        for (Map.Entry<String, String> entry : mSystemProps.entrySet()) {
+            String pattern = entry.getKey();
+            if (pattern.startsWith("*") && key.endsWith(pattern.substring(1))) {
+                return entry.getValue();
+            }
+        }
+
+        return null;
     }
 
     public boolean isSpoofSignatureEnabled() {
@@ -767,33 +1004,6 @@ public final class PlayIntegritySpoofService {
         return mSpoofProvider && mConfigLoaded;
     }
 
-    /**
-     * Arms the DroidGuard certificate-chain block for this process. Only takes
-     * effect in DroidGuard itself: Play Store and every other process keep their
-     * normal AndroidKeyStore behaviour.
-     */
-    public void spoofProvider(String processName) {
-        if (!isSpoofProviderEnabled() || !isDroidGuard(processName)) return;
-        sBlockCertificateChain = true;
-        Log.i(TAG, "Certificate chain block enabled for DroidGuard");
-    }
-
-    /**
-     * Whether the AndroidKeyStore certificate-chain request being made right now
-     * should fail, so DroidGuard falls back to an attestation-free verdict. True
-     * only in a DroidGuard process armed by spoofProvider(), and only when
-     * DroidGuard is on the calling stack.
-     */
-    public static boolean shouldBlockCertificateChain() {
-        if (!sBlockCertificateChain) return false;
-        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
-            if (e.getClassName().toLowerCase(java.util.Locale.ROOT).contains("droidguard")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public int getVerboseLogs() {
         return mVerboseLogs;
     }
@@ -802,51 +1012,59 @@ public final class PlayIntegritySpoofService {
         return mBuildFields;
     }
 
-    public String getSpoofedBuildField(String key) {
-        ensureLoaded();
-        if (!mConfigLoaded || key == null) return null;
-        return mBuildFields.get(key);
-    }
-
-    public String getSpoofVendingFinger() {
-        return mSpoofVendingFinger;
+    public Map<String, String> getSystemProps() {
+        return mSystemProps;
     }
 
     public boolean isConfigLoaded() {
         return mConfigLoaded;
     }
 
-    /**
-     * Whether DroidGuard-facing Build field spoofing (FINGERPRINT, BRAND,
-     * DEVICE, PRODUCT, MANUFACTURER, MODEL, ...) is currently enabled for
-     * this process, independent of whether a config has actually loaded.
-     * Callers that also need config presence should check
-     * {@link #isConfigLoaded()} as well.
-     */
-    public boolean isSpoofBuildEnabled() {
-        ensureLoaded();
-        return mSpoofBuild && mConfigLoaded;
-    }
-
-    /**
-     * Whether PIF is actively spoofing Build fields for {@code processName}.
-     * Used by PixelPropsUtils and GamePropsSpoofService so they do not overwrite
-     * an active PIF profile (e.g. when GMS is selected as a PixelProps target).
-     */
-    public boolean isActivelySpoofingProcess(String processName) {
-        if (isDroidGuard(processName)) {
-            return isSpoofBuildEnabled();
-        }
-        if (isVending(processName)) {
-            ensureLoaded();
-            return mConfigLoaded
-                    && (mSpoofVendingSdk > 0 || resolveVendingFingerprint() != null);
-        }
-        return false;
-    }
-
     public byte[] getRomSignatureBytes() {
         return Base64.decode(ROM_SIGNATURE_DATA, Base64.DEFAULT);
+    }
+
+    public boolean shouldSpoofPhotos(String packageName) {
+        if (!isPhotosPackage(packageName)) return false;
+        ensureLoaded();
+        return mSpoofPhotos;
+    }
+
+    public void spoofPhotosProps() {
+        int ok = 0;
+        for (Map.Entry<String, Object> entry : PIXEL_XL_PROPS.entrySet()) {
+            if (spoofField(entry.getKey(), String.valueOf(entry.getValue()), "Photos")) ok++;
+        }
+        if (ok == PIXEL_XL_PROPS.size()) {
+            Log.i(TAG, "Photos spoofing enabled - device appears as Pixel XL");
+        } else {
+            Log.w(TAG, "Photos spoofing partial: " + ok + "/" + PIXEL_XL_PROPS.size()
+                    + " fields applied");
+        }
+    }
+
+    public Boolean hasSystemFeature(String name, int version) {
+        if (name == null) return null;
+
+        final String pkgName = ActivityThread.currentPackageName();
+        if (pkgName != null && PRIV_PKGS.contains(pkgName)) {
+            if (shouldSpoofPhotos(pkgName)) {
+                if (FEATURES_PIXEL.contains(name)) return false;
+                if (FEATURES_PIXEL_OTHERS.contains(name)) return true;
+                if (FEATURES_TENSOR.contains(name)) return false;
+                if (FEATURES_NEXUS.contains(name)) return true;
+            } else {
+                if (FEATURES_PIXEL.contains(name)) return true;
+                if (FEATURES_PIXEL_OTHERS.contains(name)) return true;
+                if (FEATURES_TENSOR.contains(name)) return true;
+                if (FEATURES_NEXUS.contains(name)) return true;
+            }
+        }
+
+        if (FEATURES_PIXEL.contains(name)) return true;
+        if (FEATURES_PIXEL_OTHERS.contains(name)) return true;
+
+        return null;
     }
 
     public void logBuildFields() {
@@ -895,6 +1113,117 @@ public final class PlayIntegritySpoofService {
         @Override
         public PackageInfo[] newArray(int size) {
             return originalCreator.newArray(size);
+        }
+    }
+
+    private static final class CustomProvider extends Provider {
+        CustomProvider(Provider provider) {
+            super(provider.getName(), provider.getVersion(), provider.getInfo());
+            putAll(provider);
+            put("KeyStore.AndroidKeyStore", CustomKeyStoreSpi.class.getName());
+        }
+
+        @Override
+        public synchronized Service getService(String type, String algorithm) {
+            PlayIntegritySpoofService.getInstance().reSpoofBuildFields();
+            return super.getService(type, algorithm);
+        }
+    }
+
+    /** @hide */
+    public static final class CustomKeyStoreSpi extends KeyStoreSpi {
+        static volatile KeyStoreSpi sDelegate = null;
+
+        @Override
+        public Key engineGetKey(String alias, char[] password)
+                throws NoSuchAlgorithmException, UnrecoverableKeyException {
+            return sDelegate.engineGetKey(alias, password);
+        }
+
+        @Override
+        public Certificate[] engineGetCertificateChain(String alias) {
+            for (StackTraceElement element : Thread.currentThread().getStackTrace()) {
+                if (element.getClassName().toLowerCase(Locale.US).contains("droidguard")) {
+                    Log.w(TAG, "DroidGuard invoked engineGetCertificateChain; throwing exception");
+                    throw new UnsupportedOperationException();
+                }
+            }
+            return sDelegate.engineGetCertificateChain(alias);
+        }
+
+        @Override
+        public Certificate engineGetCertificate(String alias) {
+            return sDelegate.engineGetCertificate(alias);
+        }
+
+        @Override
+        public Date engineGetCreationDate(String alias) {
+            return sDelegate.engineGetCreationDate(alias);
+        }
+
+        @Override
+        public void engineSetKeyEntry(String alias, Key key, char[] password, Certificate[] chain)
+                throws KeyStoreException {
+            sDelegate.engineSetKeyEntry(alias, key, password, chain);
+        }
+
+        @Override
+        public void engineSetKeyEntry(String alias, byte[] key, Certificate[] chain)
+                throws KeyStoreException {
+            sDelegate.engineSetKeyEntry(alias, key, chain);
+        }
+
+        @Override
+        public void engineSetCertificateEntry(String alias, Certificate cert)
+                throws KeyStoreException {
+            sDelegate.engineSetCertificateEntry(alias, cert);
+        }
+
+        @Override
+        public void engineDeleteEntry(String alias) throws KeyStoreException {
+            sDelegate.engineDeleteEntry(alias);
+        }
+
+        @Override
+        public Enumeration<String> engineAliases() {
+            return sDelegate.engineAliases();
+        }
+
+        @Override
+        public boolean engineContainsAlias(String alias) {
+            return sDelegate.engineContainsAlias(alias);
+        }
+
+        @Override
+        public int engineSize() {
+            return sDelegate.engineSize();
+        }
+
+        @Override
+        public boolean engineIsKeyEntry(String alias) {
+            return sDelegate.engineIsKeyEntry(alias);
+        }
+
+        @Override
+        public boolean engineIsCertificateEntry(String alias) {
+            return sDelegate.engineIsCertificateEntry(alias);
+        }
+
+        @Override
+        public String engineGetCertificateAlias(Certificate cert) {
+            return sDelegate.engineGetCertificateAlias(cert);
+        }
+
+        @Override
+        public void engineStore(OutputStream stream, char[] password)
+                throws IOException, NoSuchAlgorithmException, CertificateException {
+            sDelegate.engineStore(stream, password);
+        }
+
+        @Override
+        public void engineLoad(InputStream stream, char[] password)
+                throws IOException, NoSuchAlgorithmException, CertificateException {
+            sDelegate.engineLoad(stream, password);
         }
     }
 }

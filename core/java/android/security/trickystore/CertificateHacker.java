@@ -1,7 +1,5 @@
 package android.security.trickystore;
 
-import android.app.ActivityThread;
-import android.security.pif.PlayIntegritySpoofService;
 import android.util.Log;
 
 import com.android.internal.org.bouncycastle.asn1.ASN1Boolean;
@@ -18,8 +16,8 @@ import com.android.internal.org.bouncycastle.asn1.DERSequence;
 import com.android.internal.org.bouncycastle.asn1.DERTaggedObject;
 import com.android.internal.org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import com.android.internal.org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
-import com.android.internal.org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
 import com.android.internal.org.bouncycastle.asn1.x509.Extension;
+import com.android.internal.org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
 import com.android.internal.org.bouncycastle.cert.X509CertificateHolder;
 import com.android.internal.org.bouncycastle.cert.X509v3CertificateBuilder;
 import com.android.internal.org.bouncycastle.crypto.digests.SHA256Digest;
@@ -49,6 +47,7 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -96,23 +95,21 @@ public final class CertificateHacker {
             }
             ASN1Sequence teeEnforced = (ASN1Sequence) encodables[7];
 
-            Map<Integer, byte[]> attestationIdOverrides = getAttestationIdOverrides(packages);
-            Map<Integer, byte[]> appliedIdOverrides = new java.util.HashMap<>();
+            // Attestation-ID (hardware identity) overrides. Empty here: the leaf's
+            // real BRAND/DEVICE/PRODUCT/MANUFACTURER/MODEL tags pass through untouched.
+            // If a Build-spoof subsystem is added later, populate this map (tag -> UTF-8
+            // bytes) and the drop/re-add logic below keeps the certified identity and the
+            // GMS-visible Build fields in agreement.
+            Map<Integer, byte[]> attestationIdOverrides = getAttestationIdOverrides();
 
             ASN1EncodableVector vector = new ASN1EncodableVector();
             ASN1Encodable originalRootOfTrust = null;
-            ASN1TaggedObject teeCreationDatetime = null;
 
             for (ASN1Encodable element : teeEnforced) {
                 ASN1TaggedObject taggedObject = (ASN1TaggedObject) element;
                 int tagNo = taggedObject.getTagNo();
                 if (tagNo == 704) {
                     originalRootOfTrust = taggedObject.getBaseObject().toASN1Primitive();
-                } else if (tagNo == 701) {
-                    // AOSP KeyMint reports CREATION_DATETIME (701) in softwareEnforced,
-                    // not teeEnforced; legacy HALs that emit it in teeEnforced trigger
-                    // simulator/tamper heuristics unless moved to softwareEnforced.
-                    teeCreationDatetime = taggedObject;
                 } else if (tagNo == 705 || tagNo == 706 || tagNo == 718 || tagNo == 719) {
                     // Real KeyMint already reports these; hackAttestExtension() re-adds
                     // them with the configured values, so keeping the originals would
@@ -121,7 +118,6 @@ public final class CertificateHacker {
                     // Dropped here; the spoofed replacement is added back in
                     // hackAttestExtension() so the certified identity and the
                     // GMS-visible Build fields can't disagree.
-                    appliedIdOverrides.put(tagNo, attestationIdOverrides.get(tagNo));
                 } else {
                     vector.add(taggedObject);
                 }
@@ -129,10 +125,13 @@ public final class CertificateHacker {
 
             String algorithm = leaf.getPublicKey().getAlgorithm();
             KeyBoxManager keyboxManager = TrickyStoreService.getInstance().getKeyBoxManager();
-            KeyBoxManager.KeyBox keybox = keyboxManager.getKeyboxForLeaf(algorithm);
-
+            KeyBoxManager.KeyBox keybox = keyboxManager.getKeybox(algorithm);
             if (keybox == null) {
-                Log.e(TAG, "No keybox for algorithm: " + algorithm);
+                String alternate = "EC".equalsIgnoreCase(algorithm) ? "RSA" : "EC";
+                keybox = keyboxManager.getKeybox(alternate);
+            }
+            if (keybox == null) {
+                Log.e(TAG, "No issuer keybox for subject algorithm: " + algorithm);
                 return chain;
             }
 
@@ -161,13 +160,21 @@ public final class CertificateHacker {
                 leafHolder.getSubjectPublicKeyInfo()
             );
 
+            String issuerAlgorithm = keybox.keyPair.getPrivate().getAlgorithm();
+            String signatureAlgorithm;
+            if ("EC".equalsIgnoreCase(issuerAlgorithm)) {
+                signatureAlgorithm = "SHA256withECDSA";
+            } else if ("RSA".equalsIgnoreCase(issuerAlgorithm)) {
+                signatureAlgorithm = "SHA256withRSA";
+            } else {
+                Log.e(TAG, "Unsupported issuer signing algorithm: " + issuerAlgorithm);
+                return chain;
+            }
             ContentSigner signer = createBCSigner(
-                signatureAlgorithm(leaf.getSigAlgName(), keybox.algorithm),
-                keybox.keyPair.getPrivate());
+                    signatureAlgorithm, keybox.keyPair.getPrivate());
 
             Extension hackedExtension = hackAttestExtension(
-                originalRootOfTrust, vector, encodables, appliedIdOverrides, packages,
-                teeCreationDatetime);
+                originalRootOfTrust, vector, encodables, attestationIdOverrides, packages);
 
             // Keep the leaf's original extension order (KeyUsage, then attestation)
             // instead of moving the attestation extension to the front.
@@ -178,13 +185,17 @@ public final class CertificateHacker {
                 } else if (oidString.equals(Extension.authorityKeyIdentifier.getId())) {
                     X509CertificateHolder issuerHolder = new X509CertificateHolder(
                             keybox.certificates.get(0).getEncoded());
-                    Extension subjectKeyId = issuerHolder.getExtension(Extension.subjectKeyIdentifier);
+                    Extension subjectKeyId =
+                            issuerHolder.getExtension(Extension.subjectKeyIdentifier);
                     byte[] issuerKeyId = subjectKeyId != null
-                            ? SubjectKeyIdentifier.getInstance(subjectKeyId.getParsedValue()).getKeyIdentifier()
+                            ? SubjectKeyIdentifier.getInstance(
+                                    subjectKeyId.getParsedValue()).getKeyIdentifier()
                             : MessageDigest.getInstance("SHA-1").digest(
-                                    issuerHolder.getSubjectPublicKeyInfo().getPublicKeyData().getBytes());
+                                    issuerHolder.getSubjectPublicKeyInfo()
+                                            .getPublicKeyData().getBytes());
                     builder.addExtension(Extension.authorityKeyIdentifier,
-                            leafHolder.getExtension(Extension.authorityKeyIdentifier).isCritical(),
+                            leafHolder.getExtension(
+                                    Extension.authorityKeyIdentifier).isCritical(),
                             new AuthorityKeyIdentifier(issuerKeyId));
                 } else {
                     builder.addExtension(leafHolder.getExtension(
@@ -209,23 +220,9 @@ public final class CertificateHacker {
         }
     }
 
-    /**
-     * The leaf's own signature algorithm when it fits the keybox key, otherwise the
-     * default for that key. They differ when an EC-only or RSA-only keybox signs the
-     * other algorithm's leaf, and an EC key can't produce an RSA signature.
-     */
-    private static String signatureAlgorithm(String leafSigAlg, String keyboxAlgorithm) {
-        final boolean ec = "EC".equals(keyboxAlgorithm);
-        if (leafSigAlg != null) {
-            final String upper = leafSigAlg.toUpperCase(java.util.Locale.ROOT);
-            if (ec ? upper.contains("ECDSA") : upper.contains("RSA")) return leafSigAlg;
-        }
-        return ec ? "SHA256withECDSA" : "SHA256withRSA";
-    }
-
     private static ContentSigner createBCSigner(String algorithm, PrivateKey privateKey) throws Exception {
         AlgorithmIdentifier sigAlgId = new DefaultSignatureAlgorithmIdentifierFinder().find(algorithm);
-        
+
         if (privateKey instanceof BCECPrivateKey) {
             BCECPrivateKey bcKey = (BCECPrivateKey) privateKey;
             ECParameterSpec ecSpec = bcKey.getParameters();
@@ -253,7 +250,7 @@ public final class CertificateHacker {
                     rsaKey.getPrimeExponentQ(), rsaKey.getCrtCoefficient());
             return new RSAContentSigner(sigAlgId, keyParam);
         }
-        
+
         throw new IllegalArgumentException("Unsupported key type: " + privateKey.getClass());
     }
 
@@ -284,11 +281,11 @@ public final class CertificateHacker {
                 byte[] data = stream.toByteArray();
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 byte[] hash = digest.digest(data);
-                
+
                 ECDSASigner signer = new ECDSASigner();
                 signer.init(true, keyParam);
                 BigInteger[] sig = signer.generateSignature(hash);
-                
+
                 ASN1EncodableVector v = new ASN1EncodableVector();
                 v.add(new ASN1Integer(sig[0]));
                 v.add(new ASN1Integer(sig[1]));
@@ -334,67 +331,19 @@ public final class CertificateHacker {
         }
     }
 
-    // KeyMint attestation extension tag numbers for the hardware identity
-    // fields. Kept in one place so the drop-set built in
-    // getAttestationIdOverrides() and the re-add loop in
-    // hackAttestExtension() can't drift apart.
-    private static final int TAG_ATTESTATION_ID_BRAND = 710;
-    private static final int TAG_ATTESTATION_ID_DEVICE = 711;
-    private static final int TAG_ATTESTATION_ID_PRODUCT = 712;
-    private static final int TAG_ATTESTATION_ID_MANUFACTURER = 716;
-    private static final int TAG_ATTESTATION_ID_MODEL = 717;
-
     /**
-     * Builds the set of attestation-ID tags that should be overridden from
-     * the active PlayIntegritySpoofService profile, so that a Play Integrity
-     * check cross-referencing GMS-visible Build fields against the KeyMint
-     * hardware attestation certificate can't catch a mismatch between the
-     * two. Returns an empty map (no-op) when build spoofing isn't currently
-     * enabled/configured for this process, so unspoofed callers keep getting
-     * their real, untouched hardware identity in the attestation cert.
+     * Hardware-identity (attestation-ID) overrides, keyed by KeyMint tag number
+     * (710 BRAND, 711 DEVICE, 712 PRODUCT, 716 MANUFACTURER, 717 MODEL).
+     *
+     * This build has no Build-spoof subsystem, so the map is empty and the leaf's
+     * real identity tags pass through unchanged. To integrate one later, return a
+     * populated map here (tag -> UTF-8 bytes); hackCertificateChain() already drops
+     * the originals for any tag present in this map and hackAttestExtension() re-adds
+     * the override, so the attestation cert and the GMS-visible Build fields stay
+     * consistent with no other changes.
      */
-    private static boolean isPifAttestationCaller(PlayIntegritySpoofService pif, String[] packages) {
-        if (!ActivityThread.isSystem()) {
-            String processName = ActivityThread.currentProcessName();
-            if (processName != null) {
-                return pif.isDroidGuard(processName);
-            }
-        }
-        if (packages != null) {
-            for (String pkg : packages) {
-                if ("com.google.android.gms".equals(pkg)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static Map<Integer, byte[]> getAttestationIdOverrides(String[] packages) {
-        Map<Integer, byte[]> overrides = new java.util.HashMap<>();
-        try {
-            PlayIntegritySpoofService pif = PlayIntegritySpoofService.getInstance();
-            if (!isPifAttestationCaller(pif, packages) || !pif.isSpoofBuildEnabled()) {
-                return overrides;
-            }
-
-            Map<String, String> buildFields = pif.getBuildFields();
-            putIfPresent(overrides, TAG_ATTESTATION_ID_BRAND, buildFields.get("BRAND"));
-            putIfPresent(overrides, TAG_ATTESTATION_ID_DEVICE, buildFields.get("DEVICE"));
-            putIfPresent(overrides, TAG_ATTESTATION_ID_PRODUCT, buildFields.get("PRODUCT"));
-            putIfPresent(overrides, TAG_ATTESTATION_ID_MANUFACTURER,
-                buildFields.get("MANUFACTURER"));
-            putIfPresent(overrides, TAG_ATTESTATION_ID_MODEL, buildFields.get("MODEL"));
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to read PIF build fields for attestation IDs", e);
-        }
-        return overrides;
-    }
-
-    private static void putIfPresent(Map<Integer, byte[]> map, int tag, String value) {
-        if (value != null && !value.isEmpty()) {
-            map.put(tag, value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
+    private static Map<Integer, byte[]> getAttestationIdOverrides() {
+        return Collections.emptyMap();
     }
 
     private static Extension hackAttestExtension(
@@ -402,8 +351,7 @@ public final class CertificateHacker {
             ASN1EncodableVector vector,
             ASN1Encodable[] originalEncodables,
             Map<Integer, byte[]> attestationIdOverrides,
-            String[] packages,
-            ASN1TaggedObject teeCreationDatetime) throws Exception {
+            String[] packages) throws Exception {
 
         byte[] bootKey = rootOfTrustOctet(originalRootOfTrust, 0);
         if (AttestationUtils.isNullOrZeroBootKey(bootKey)) {
@@ -411,7 +359,7 @@ public final class CertificateHacker {
         }
 
         byte[] bootHash = rootOfTrustOctet(originalRootOfTrust, 3);
-        if (AttestationUtils.isNullOrZeroBootHash(bootHash)) {
+        if (bootHash == null) {
             bootHash = AttestationUtils.getBootHash();
         }
 
@@ -446,10 +394,8 @@ public final class CertificateHacker {
             new ASN1Integer(AttestationUtils.getOsVersion())));
         ordered.put(704, new DERTaggedObject(704, hackedRootOfTrust));
 
-        // Re-add the hardware identity tags dropped in hackCertificateChain(),
-        // using the same certified profile PlayIntegritySpoofService serves
-        // to GMS/DroidGuard, so the attestation cert and the spoofed Build
-        // fields tell the same story.
+        // Re-add any hardware identity tags dropped in hackCertificateChain().
+        // Empty in this build (see getAttestationIdOverrides()).
         for (Map.Entry<Integer, byte[]> entry : attestationIdOverrides.entrySet()) {
             ordered.put(entry.getKey(), new DERTaggedObject(true, entry.getKey(),
                 new DEROctetString(entry.getValue())));
@@ -462,36 +408,11 @@ public final class CertificateHacker {
 
         DERSequence hackedEnforced = new DERSequence(orderedVector);
         originalEncodables[7] = hackedEnforced;
-        ensureSoftwareCreationDatetime(originalEncodables, teeCreationDatetime);
         addMissingSoftwareModuleHash(originalEncodables);
         DERSequence hackedSequence = new DERSequence(originalEncodables);
         DEROctetString hackedOctets = new DEROctetString(hackedSequence);
 
         return new Extension(CertificateGenerator.ATTESTATION_OID, false, hackedOctets);
-    }
-
-    private static void ensureSoftwareCreationDatetime(
-            ASN1Encodable[] keyDescription, ASN1TaggedObject teeCreationDatetime) {
-        if (teeCreationDatetime == null
-                || keyDescription.length < 8
-                || !(keyDescription[6] instanceof ASN1Sequence)) {
-            return;
-        }
-        ASN1Sequence sw = (ASN1Sequence) keyDescription[6];
-        java.util.TreeMap<Integer, ASN1Encodable> fields = new java.util.TreeMap<>();
-        for (ASN1Encodable entry : sw) {
-            ASN1TaggedObject tagged = ASN1TaggedObject.getInstance(entry);
-            fields.put(tagged.getTagNo(), tagged);
-        }
-        if (fields.containsKey(701)) {
-            return;
-        }
-        fields.put(701, teeCreationDatetime);
-        ASN1EncodableVector updated = new ASN1EncodableVector();
-        for (ASN1Encodable entry : fields.values()) {
-            updated.add(entry);
-        }
-        keyDescription[6] = new DERSequence(updated);
     }
 
     private static void addMissingSoftwareModuleHash(ASN1Encodable[] keyDescription)

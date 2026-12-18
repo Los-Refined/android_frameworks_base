@@ -1068,12 +1068,11 @@ interface IActivityManager {
     void unregisterAnrWarningListener(in IAnrWarningCallback callback);
 
     String getSpoofPifConfig();
+    String getSpoofPifSpoofPhotos();
+    String getSpoofPifSpoofNetflix();
+    String getSpoofPifSpoofSnapchat();
     String getSpoofGamePropsConfig();
     String getSpoofTrickyStoreTarget();
     String getSpoofTrickyStoreKeyBox();
     String getSpoofTrickyStorePatch();
-    Bundle getDuckRkpState();
-    void setDuckRkpEnabled(boolean enabled);
-    void provisionDuckRkp();
-    void setSpoofTrickyStoreKeyBox(String keybox);
 }

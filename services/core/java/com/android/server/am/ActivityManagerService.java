@@ -502,6 +502,7 @@ import com.android.server.DisplayThread;
 import com.android.server.IoThread;
 import com.android.server.LocalManagerRegistry;
 import com.android.server.LocalServices;
+import com.android.server.spoof.AxSpoofManagerInternal;
 import com.android.server.LockGuard;
 import com.android.server.PackageWatchdog;
 import com.android.server.ServiceThread;
@@ -21243,80 +21244,55 @@ public class ActivityManagerService extends IActivityManager.Stub
                 uid, anrId, errorId, anrType, consumedTimeMs, timeoutMs, description);
     }
 
+    private AxSpoofManagerInternal getAxSpoofManager() {
+        return LocalServices.getService(AxSpoofManagerInternal.class);
+    }
+
     @Override
     public String getSpoofPifConfig() {
-        return AxExtServiceFactory.getSpoofManager().getPifConfig();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifConfig() : null;
+    }
+
+    @Override
+    public String getSpoofPifSpoofPhotos() {
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofPhotos() : null;
+    }
+
+    @Override
+    public String getSpoofPifSpoofNetflix() {
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofNetflix() : null;
+    }
+
+    @Override
+    public String getSpoofPifSpoofSnapchat() {
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofSnapchat() : null;
     }
 
     @Override
     public String getSpoofGamePropsConfig() {
-        return AxExtServiceFactory.getSpoofManager().getGamePropsConfig();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getGamePropsConfig() : null;
     }
 
     @Override
     public String getSpoofTrickyStoreTarget() {
-        return AxExtServiceFactory.getSpoofManager().getTrickyStoreTarget();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getTrickyStoreTarget() : null;
     }
 
     @Override
     public String getSpoofTrickyStoreKeyBox() {
-        return AxExtServiceFactory.getSpoofManager().getTrickyStoreKeyBox();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getTrickyStoreKeyBox() : null;
     }
 
     @Override
     public String getSpoofTrickyStorePatch() {
-        return AxExtServiceFactory.getSpoofManager().getTrickyStorePatch();
-    }
-
-    private void enforceDuckRkpPermission() {
-        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS,
-                "Device RKP requires WRITE_SECURE_SETTINGS");
-        if (UserHandle.getUserId(Binder.getCallingUid()) != UserHandle.USER_SYSTEM) {
-            throw new SecurityException("Device RKP is managed by the system user");
-        }
-    }
-
-    @Override
-    public Bundle getDuckRkpState() {
-        enforceDuckRkpPermission();
-        long token = Binder.clearCallingIdentity();
-        try {
-            return AxExtServiceFactory.getSpoofManager().getDuckRkpManager().getState();
-        } finally {
-            Binder.restoreCallingIdentity(token);
-        }
-    }
-
-    @Override
-    public void setDuckRkpEnabled(boolean enabled) {
-        enforceDuckRkpPermission();
-        long token = Binder.clearCallingIdentity();
-        try {
-            AxExtServiceFactory.getSpoofManager().getDuckRkpManager().setEnabled(enabled);
-        } finally {
-            Binder.restoreCallingIdentity(token);
-        }
-    }
-
-    @Override
-    public void provisionDuckRkp() {
-        enforceDuckRkpPermission();
-        long token = Binder.clearCallingIdentity();
-        try {
-            AxExtServiceFactory.getSpoofManager().getDuckRkpManager().provision();
-        } finally {
-            Binder.restoreCallingIdentity(token);
-        }
-    }
-
-    @Override
-    public void setSpoofTrickyStoreKeyBox(String keybox) {
-        enforceDuckRkpPermission();
-        long token = Binder.clearCallingIdentity();
-        try {
-            AxExtServiceFactory.getSpoofManager().getDuckRkpManager().setImportedKeybox(keybox);
-        } finally {
-            Binder.restoreCallingIdentity(token);
-        }
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getTrickyStorePatch() : null;
     }
 }

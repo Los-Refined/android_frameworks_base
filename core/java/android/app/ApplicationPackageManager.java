@@ -217,9 +217,6 @@ public class ApplicationPackageManager extends PackageManager {
     private final boolean mUseSystemFeaturesCache;
 
     // Spoof setting caches — refreshed by ContentObserver, avoids per-call Settings reads
-    private static volatile boolean sTensorGlobalEnabled = false;
-    private static volatile long sTensorExpiresAt = 0L;
-    private static volatile Set<String> sTensorTargets = null;
     private static volatile boolean sPhotosSpoofEnabled = true;
     private static boolean sSpoofObserverRegistered = false;
 
@@ -801,32 +798,6 @@ public class ApplicationPackageManager extends PackageManager {
             }
             final List<FeatureInfo> list = new ArrayList<>(parceledList.getList());
 
-            // Inject Tensor features when toggle is enabled
-            final String callingPkg = ActivityThread.currentPackageName();
-            final Set<String> targets = sTensorTargets;
-            final boolean forceTensor = !IS_TENSOR_DEVICE
-                    && isTensorSpoofActive()
-                    && callingPkg != null
-                    && targets != null
-                    && targets.contains(callingPkg);
-
-            if (forceTensor) {
-                for (String feature : FEATURES_TENSOR) {
-                    boolean exists = false;
-                    for (FeatureInfo fi : list) {
-                        if (feature.equals(fi.name)) {
-                            exists = true;
-                            break;
-                        }
-                    }
-                    if (!exists) {
-                        FeatureInfo fi = new FeatureInfo();
-                        fi.name = feature;
-                        fi.version = 0;
-                        list.add(fi);
-                    }
-                }
-            }
             return list.toArray(new FeatureInfo[0]);
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
@@ -975,25 +946,6 @@ public class ApplicationPackageManager extends PackageManager {
             }
         }
 
-        if (name != null && FEATURES_TENSOR.contains(name)) {
-            // Do not interfere with real Tensor devices
-            if (IS_TENSOR_DEVICE) {
-                return mHasSystemFeatureCache.query(
-                        new HasSystemFeatureQuery(name, version));
-            }
-
-            // Check cached tensor targets — populated once and refreshed via ContentObserver
-            final Set<String> targets = sTensorTargets;
-            if (isTensorSpoofActive()
-                    && pkg != null
-                    && targets != null
-                    && targets.contains(pkg)) {
-                return true;
-            }
-
-            return mHasSystemFeatureCache.query(
-                    new HasSystemFeatureQuery(name, version));
-        }
 
         if (name != null && FEATURES_PIXEL.contains(name)) return true;
         if (name != null && FEATURES_PIXEL_OTHERS.contains(name)) return true;
@@ -2469,21 +2421,6 @@ public class ApplicationPackageManager extends PackageManager {
         final ContentResolver cr = mContext.getContentResolver();
         final Runnable refresh = () -> {
             try {
-                sTensorGlobalEnabled = Settings.Secure.getInt(
-                        cr, Settings.Secure.PI_TENSOR_SPOOF, 0) == 1;
-                sTensorExpiresAt = Settings.Secure.getLong(
-                        cr, Settings.Secure.PI_TENSOR_SPOOF_EXPIRES_AT, 0L);
-                final String raw = Settings.Secure.getString(cr, "tensor_targets");
-                if (raw == null || raw.trim().isEmpty()) {
-                    sTensorTargets = Collections.emptySet();
-                } else {
-                    final ArraySet<String> parsed = new ArraySet<>();
-                    for (String entry : raw.split(",")) {
-                        final String trimmed = entry.trim();
-                        if (!trimmed.isEmpty()) parsed.add(trimmed);
-                    }
-                    sTensorTargets = parsed;
-                }
                 sPhotosSpoofEnabled = Settings.Secure.getInt(
                         cr, Settings.Secure.PI_PHOTOS_SPOOF, 1) == 1;
             } catch (Throwable t) {
@@ -2499,28 +2436,11 @@ public class ApplicationPackageManager extends PackageManager {
                 }
             };
             cr.registerContentObserver(
-                    Settings.Secure.getUriFor(Settings.Secure.PI_TENSOR_SPOOF), false, observer);
-            cr.registerContentObserver(
-                    Settings.Secure.getUriFor("tensor_targets"), false, observer);
-            cr.registerContentObserver(
-                    Settings.Secure.getUriFor(Settings.Secure.PI_TENSOR_SPOOF_EXPIRES_AT),
-                    false, observer);
-            cr.registerContentObserver(
                     Settings.Secure.getUriFor(Settings.Secure.PI_PHOTOS_SPOOF), false, observer);
         } catch (Throwable t) {
             // Observer registration failed; feature will remain disabled
         }
         refresh.run();
-    }
-
-    /**
-     * Tensor spoofing is active while its switch is on and the optional timed-mode deadline
-     * (wall clock, epoch millis) has not passed. A zero deadline means no expiry.
-     */
-    private static boolean isTensorSpoofActive() {
-        if (!sTensorGlobalEnabled) return false;
-        final long expiresAt = sTensorExpiresAt;
-        return expiresAt <= 0L || System.currentTimeMillis() < expiresAt;
     }
 
     @RavenwoodIgnore

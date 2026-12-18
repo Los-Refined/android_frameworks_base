@@ -14328,58 +14328,7 @@ public final class Settings {
         public static final String LIGHT_ANIMATION_FAVORITE_CALLS_ENABLED =
                 "light_animation_favorite_calls_enabled";
 
-        /**
-         * Per-apps device spoofing
-         * @hide
-         */
-        @Readable
-        public static final String PER_APPS_DEVICE_SPOOF = "per_apps_device_spoof";
 
-        /**
-         * Custom device spoof profiles for per-app spoofing
-         * @hide
-         */
-        @Readable
-        public static final String CUSTOM_SPOOF_PROFILES = "custom_spoof_profiles";
-
-        /**
-         * @hide
-         */
-        @Readable
-        public static final String PER_APPS_DEVICE_SPOOF_ENABLED = "per_apps_device_spoof_enabled";
-
-        /**
-         * @hide
-         */
-        public static final String PER_APPS_DEVICE_SPOOF_CACHE = "per_apps_device_spoof_cache";
-
-        /**
-         * Whether to use PixelProps spoof for google apps
-         * @hide
-         */
-        @Readable
-        public static final String PI_PP_SPOOF = "pi_pp_spoof";
-
-        /**
-         * Whether to use Tensor spoof for google apps
-         * @hide
-         */
-        @Readable
-        public static final String PI_TENSOR_SPOOF = "pi_tensor_spoof";
-
-        /**
-         * Wall-clock deadline (epoch millis) for a timed Tensor spoof session, or 0 when the
-         * spoof stays on until it is switched off.
-         * @hide
-         */
-        @Readable
-        public static final String PI_TENSOR_SPOOF_EXPIRES_AT = "pi_tensor_spoof_expires_at";
-
-        /**
-         * Whether to use PIF spoof for Play store
-         * @hide
-         */
-        public static final String PI_VENDING_SPOOF = "pi_vending_spoof";
 
         /**
          * Whether to use spoof for photos
@@ -14395,6 +14344,14 @@ public final class Settings {
         @Readable
         public static final String PI_SNAPCHAT_SPOOF = "pi_snapchat_spoof";
 
+        /**
+         * Whether to use spoof for netflix (Infinity-X style per-app toggle)
+         * @hide
+         */
+        @Readable
+        public static final String PI_NETFLIX_SPOOF = "pi_netflix_spoof";
+
+
         /** @hide */
         public static final String SPOOF_PIF_CONFIG = "spoof_pif_config";
 
@@ -14406,9 +14363,6 @@ public final class Settings {
 
         /** @hide */
         public static final String SPOOF_TRICKYSTORE_KEYBOX = "spoof_trickystore_keybox";
-
-        /** @hide */
-        public static final String SPOOF_DUCK_RKP_ENABLED = "spoof_duck_rkp_enabled";
 
         /** @hide */
         public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";

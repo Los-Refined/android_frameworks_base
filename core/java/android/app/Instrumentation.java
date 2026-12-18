@@ -58,6 +58,7 @@ import android.ravenwood.annotation.RavenwoodRedirect;
 import android.ravenwood.annotation.RavenwoodRedirectionClass;
 import android.ravenwood.annotation.RavenwoodReplace;
 import android.security.gameprops.GamePropsSpoofService;
+
 import android.util.AndroidRuntimeException;
 import android.util.Log;
 import android.view.Display;
@@ -81,7 +82,6 @@ import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.concurrent.TimeoutException;
 
-import com.android.internal.util.android.PixelPropsUtils;
 
 /**
  * Base class for implementing application instrumentation code.  When running
@@ -1361,10 +1361,6 @@ public class Instrumentation {
     public Application newApplication(ClassLoader cl, String className, Context context)
             throws InstantiationException, IllegalAccessException, 
             ClassNotFoundException {
-        if (context != null) {
-            PixelPropsUtils.setProps(context);
-            GamePropsSpoofService.getInstance().applyPerAppSpoofFromContext(context);
-        }
         Application app = getFactory(context.getPackageName())
                 .instantiateApplication(cl, className);
         app.attach(context);
@@ -1384,10 +1380,6 @@ public class Instrumentation {
     static public Application newApplication(Class<?> clazz, Context context)
             throws InstantiationException, IllegalAccessException, 
             ClassNotFoundException {
-        if (context != null) {
-            PixelPropsUtils.setProps(context);
-            GamePropsSpoofService.getInstance().applyPerAppSpoofFromContext(context);
-        }
         Application app = (Application)clazz.newInstance();
         app.attach(context);
         return app;
