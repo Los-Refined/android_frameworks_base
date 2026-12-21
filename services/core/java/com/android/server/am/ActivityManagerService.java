@@ -541,6 +541,7 @@ import com.android.server.privatecompute.PrivateComputeStatsLogUtil;
 import com.android.server.sdksandbox.SdkSandboxManagerLocal;
 import com.android.server.stats.pull.StatsPullAtomService;
 import com.android.server.stats.pull.StatsPullAtomServiceInternal;
+import com.android.server.spoof.AxSpoofManagerInternal;
 import com.android.server.uri.GrantUri;
 import com.android.server.uri.NeededUriGrants;
 import com.android.server.uri.UriGrantsManagerInternal;
@@ -21225,6 +21226,94 @@ public class ActivityManagerService extends IActivityManager.Stub
     @Override
     public void unregisterAnrWarningListener(IAnrWarningCallback callback) {
         mAnrWarningController.unregisterAnrWarningListener(Binder.getCallingUid(), callback);
+    }
+
+    private AxSpoofManagerInternal getAxSpoofManager() {
+        return LocalServices.getService(AxSpoofManagerInternal.class);
+    }
+
+    private void enforceRefinedIntegrityCaller() {
+        final int callingUid = Binder.getCallingUid();
+        if (callingUid == SYSTEM_UID || callingUid == ROOT_UID) return;
+
+        final AxSpoofManagerInternal manager = getAxSpoofManager();
+        final String[] packages = mContext.getPackageManager().getPackagesForUid(callingUid);
+        if (manager != null && manager.isAuthorizedCaller(packages)) return;
+
+        throw new SecurityException("Unauthorized Refined integrity configuration caller: uid="
+                + callingUid);
+    }
+
+    private void enforceRefinedKeyboxCaller() {
+        final int callingUid = Binder.getCallingUid();
+        if (callingUid == SYSTEM_UID || callingUid == ROOT_UID) return;
+
+        final AxSpoofManagerInternal manager = getAxSpoofManager();
+        final String[] packages = mContext.getPackageManager().getPackagesForUid(callingUid);
+        if (manager != null && manager.isKeyboxCaller(packages)) return;
+
+        throw new SecurityException("Unauthorized Refined keybox caller: uid=" + callingUid);
+    }
+
+    @Override
+    public String getSpoofPifConfig() {
+        enforceRefinedIntegrityCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifConfig() : null;
+    }
+
+    @Override
+    public String getSpoofPifSpoofPhotos() {
+        enforceRefinedIntegrityCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofPhotos() : null;
+    }
+
+    @Override
+    public String getSpoofPifSpoofNetflix() {
+        enforceRefinedIntegrityCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofNetflix() : null;
+    }
+
+    @Override
+    public String getSpoofPifSpoofSnapchat() {
+        enforceRefinedIntegrityCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getPifSpoofSnapchat() : null;
+    }
+
+    @Override
+    public String getSpoofGamePropsConfig() {
+        final int callingUid = Binder.getCallingUid();
+        if (callingUid != SYSTEM_UID && callingUid != ROOT_UID) {
+            final AxSpoofManagerInternal manager = getAxSpoofManager();
+            final String[] packages = mContext.getPackageManager().getPackagesForUid(callingUid);
+            if (manager == null || !manager.isAuthorizedCaller(packages)) return null;
+        }
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getGamePropsConfig() : null;
+    }
+
+    @Override
+    public String getSpoofTrickyStoreTarget() {
+        enforceRefinedIntegrityCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getTrickyStoreTarget() : null;
+    }
+
+    @Override
+    public String getSpoofTrickyStoreKeyBox() {
+        enforceRefinedKeyboxCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getTrickyStoreKeyBox() : null;
+    }
+
+    @Override
+    public String getSpoofTrickyStorePatch() {
+        enforceRefinedIntegrityCaller();
+        final AxSpoofManagerInternal service = getAxSpoofManager();
+        return service != null ? service.getTrickyStorePatch() : null;
     }
 
     /** Notifies the app about a potential ANR. */
