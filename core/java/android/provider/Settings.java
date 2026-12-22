@@ -14349,6 +14349,10 @@ public final class Settings {
         /** Los Refined user-provided TrickyStore keybox. @hide */
         public static final String SPOOF_TRICKYSTORE_KEYBOX = "spoof_trickystore_keybox";
 
+        /** Los Refined TrickyStore keybox download source. @hide */
+        public static final String SPOOF_TRICKYSTORE_KEYBOX_SOURCE =
+                "spoof_trickystore_keybox_source";
+
         /** Los Refined TrickyStore patch-level overrides. @hide */
         public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";
     }
