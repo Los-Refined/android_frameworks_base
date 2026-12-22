@@ -1474,12 +1474,22 @@ public class NotificationStackScrollLayoutController implements Dumpable {
         updateAlpha();
     }
 
+    private float mLastAppliedBlurRadius = -1f;
+
     /**
      * Applies a blur effect to the view.
      *
      * @param blurRadius Radius of blur
      */
     public void setBlurRadius(float blurRadius) {
+        // Skip sub-pixel radius changes so the RenderEffect is not rebuilt every frame, but
+        // always apply the switch to and from no blur exactly.
+        if (blurRadius == mLastAppliedBlurRadius
+                || (blurRadius > 0f && mLastAppliedBlurRadius > 0f
+                && Math.abs(blurRadius - mLastAppliedBlurRadius) < 1f)) {
+            return;
+        }
+        mLastAppliedBlurRadius = blurRadius;
         if (blurRadius > 0.0f) {
             debugLog(() ->
                     "Setting blur RenderEffect for NotificationStackScrollLayoutController with "
