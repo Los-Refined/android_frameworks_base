@@ -25,6 +25,8 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.util.Property;
 import android.view.View;
@@ -48,8 +50,11 @@ import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
 
 import java.io.PrintWriter;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * A state of a view. This can be used to apply a set of view properties to a view with
@@ -57,6 +62,43 @@ import java.lang.reflect.Modifier;
  * animations with {@link com.android.systemui.statusbar.notification.stack.StackStateAnimator}.
  */
 public class ViewState implements Dumpable {
+
+    private static final Handler sLayerHandler = new Handler(Looper.getMainLooper());
+    private static final long LAYER_DEBOUNCE_MS = 150;
+    // The runnable values must not capture their View keys, otherwise the weak keys are useless.
+    private static final Map<View, Runnable> sPendingLayerChanges = new WeakHashMap<>();
+
+    private static void debouncedSetFaded(View view, boolean faded) {
+        Runnable previous = sPendingLayerChanges.get(view);
+        if (previous != null) {
+            sLayerHandler.removeCallbacks(previous);
+        }
+        WeakReference<View> viewRef = new WeakReference<>(view);
+        Runnable action = () -> {
+            View current = viewRef.get();
+            if (current instanceof FadeOptimizedNotification) {
+                ((FadeOptimizedNotification) current).setNotificationFaded(faded);
+            }
+        };
+        sPendingLayerChanges.put(view, action);
+        sLayerHandler.postDelayed(action, LAYER_DEBOUNCE_MS);
+    }
+
+    private static void debouncedSetLayerType(View view, int layerType) {
+        Runnable previous = sPendingLayerChanges.get(view);
+        if (previous != null) {
+            sLayerHandler.removeCallbacks(previous);
+        }
+        WeakReference<View> viewRef = new WeakReference<>(view);
+        Runnable action = () -> {
+            View current = viewRef.get();
+            if (current != null) {
+                current.setLayerType(layerType, null);
+            }
+        };
+        sPendingLayerChanges.put(view, action);
+        sLayerHandler.postDelayed(action, LAYER_DEBOUNCE_MS);
+    }
 
     public ViewState() {
         this(physicalNotificationMovement());
@@ -352,7 +394,7 @@ public class ViewState implements Dumpable {
                 FadeOptimizedNotification fadeOptimizedView = (FadeOptimizedNotification) view;
                 boolean isFaded = fadeOptimizedView.isNotificationFaded();
                 if (isFaded != becomesFaded) {
-                    fadeOptimizedView.setNotificationFaded(becomesFaded);
+                    debouncedSetFaded(view, becomesFaded);
                 }
             } else {
                 boolean newLayerTypeIsHardware = becomesFaded && view.hasOverlappingRendering();
@@ -360,7 +402,7 @@ public class ViewState implements Dumpable {
                 int newLayerType =
                         newLayerTypeIsHardware ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE;
                 if (layerType != newLayerType) {
-                    view.setLayerType(newLayerType, null);
+                    debouncedSetLayerType(view, newLayerType);
                 }
             }
 
