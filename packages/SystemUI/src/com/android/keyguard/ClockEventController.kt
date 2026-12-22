@@ -398,7 +398,9 @@ constructor(
             }
 
             override fun onTimeChanged() {
-                refreshTime()
+                if (isKeyguardVisible) {
+                    refreshTime()
+                }
             }
 
             private fun refreshTime() {
