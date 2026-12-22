@@ -149,7 +149,12 @@ public final class AxSpoofManagerService extends SystemService {
                 } else if (Settings.Secure.SPOOF_PIF_NETFLIX.equals(key)) {
                     restartNetflix();
                 } else if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(key)) {
-                    maybeSeedDefaultTargets(true);
+                    maybeSeedDefaultTargets(false);
+                    // A new keybox must be observed by every already-running target.
+                    // EvoX restarts GMS after import; do the same here and also cover
+                    // user-configured TrickyStore targets and keybox removal.
+                    restartTrickyStoreTargets(previous, mCache.get(key));
+                    restartPifTargets();
                 } else if (Settings.Secure.SPOOF_TRICKYSTORE_TARGET.equals(key)) {
                     restartTrickyStoreTargets(previous, mCache.get(key));
                     restartPifTargets();
