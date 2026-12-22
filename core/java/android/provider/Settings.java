@@ -14328,32 +14328,50 @@ public final class Settings {
         public static final String LIGHT_ANIMATION_FAVORITE_CALLS_ENABLED =
                 "light_animation_favorite_calls_enabled";
 
-        /** Los Refined Play Integrity Fix configuration. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_PIF_CONFIG = "spoof_pif_config";
 
-        /** Los Refined Google Photos spoof toggle. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_PIF_PHOTOS = "spoof_pif_photos";
 
-        /** Los Refined Netflix spoof toggle. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_PIF_NETFLIX = "spoof_pif_netflix";
 
-        /** Los Refined Snapchat spoof toggle. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_PIF_SNAPCHAT = "spoof_pif_snapchat";
 
-        /** Los Refined per-game property profiles. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_GAMEPROPS_CONFIG = "spoof_gameprops_config";
 
-        /** Los Refined TrickyStore target package list. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_TRICKYSTORE_TARGET = "spoof_trickystore_target";
 
-        /** Los Refined user-provided TrickyStore keybox. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_TRICKYSTORE_KEYBOX = "spoof_trickystore_keybox";
 
-        /** Los Refined TrickyStore keybox download source. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_TRICKYSTORE_KEYBOX_SOURCE =
                 "spoof_trickystore_keybox_source";
 
-        /** Los Refined TrickyStore patch-level overrides. @hide */
+        /**
+         * @hide
+         */
         public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";
     }
 
