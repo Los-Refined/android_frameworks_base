@@ -468,7 +468,10 @@ public class KeyBoxManager {
 
         X509Certificate leaf = null;
         for (X509Certificate candidate : unique) {
-            if (!algorithm.equalsIgnoreCase(candidate.getPublicKey().getAlgorithm())) continue;
+            // Android providers may report an EC public key as either "EC" or
+            // "ECDSA". Keep this selection path consistent with PEM imports
+            // and accept both names for an ECDSA keybox.
+            if (!algorithmMatches(algorithm, candidate.getPublicKey())) continue;
             try {
                 verifyPrivateKey(privateKey, candidate.getPublicKey(), algorithm);
             } catch (Exception ignored) {
