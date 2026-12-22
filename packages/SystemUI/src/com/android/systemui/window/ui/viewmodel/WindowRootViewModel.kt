@@ -124,6 +124,7 @@ constructor(
                 flowOf(0f)
             }
         }
+        .distinctUntilChanged()
 
     val blurScale: Flow<Float> =
         blurInteractor.isBlurCurrentlySupported.flatMapLatest { blurSupported ->
