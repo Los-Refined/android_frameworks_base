@@ -18,6 +18,7 @@ package com.android.systemui.statusbar.policy;
 
 import android.annotation.Nullable;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.os.Handler;
@@ -78,7 +79,7 @@ public class BluetoothControllerImpl implements BluetoothController, BluetoothCa
     private int mConnectionState = BluetoothAdapter.STATE_DISCONNECTED;
     private boolean mAudioProfileOnly;
     private boolean mIsActive;
-    private int mBatteryLevel;
+    private volatile int mBatteryLevel = BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
 
     private final H mHandler;
     private int mState;
@@ -330,18 +331,28 @@ public class BluetoothControllerImpl implements BluetoothController, BluetoothCa
 
     @Override
     public int getBatteryLevel() {
-        if (!mConnectedDevices.isEmpty()) {
+        return mBatteryLevel;
+    }
+
+    private int fetchBatteryLevel() {
+        synchronized (mConnectedDevices) {
+            if (mConnectedDevices.isEmpty()) {
+                return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
+            }
             return mConnectedDevices.get(0).getBatteryLevel();
         }
-        return -1;
     }
 
     private void updateBattery() {
-        int batteryLevel = getBatteryLevel();
-        if (batteryLevel != mBatteryLevel) {
-            mBatteryLevel = batteryLevel;
-            mHandler.sendEmptyMessage(H.MSG_STATE_CHANGED);
-        }
+        mBackgroundExecutor.execute(() -> {
+            int batteryLevel = fetchBatteryLevel();
+            mHandler.post(() -> {
+                if (batteryLevel != mBatteryLevel) {
+                    mBatteryLevel = batteryLevel;
+                    mHandler.sendEmptyMessage(H.MSG_STATE_CHANGED);
+                }
+            });
+        });
     }
 
     @Override
