@@ -240,8 +240,10 @@ private:
     Texture     mAndroid[2];
     int         mMaxWidth = 0;
     int         mMaxHeight = 0;
-    int         mCurrentInset;
-    int         mTargetInset;
+    // Viewport inset animation starts at the unshifted surface. These values
+    // are consumed by handleViewport() before the first frame is presented.
+    int         mCurrentInset = 0;
+    int         mTargetInset = -1;
     bool        mUseNpotTextures = false;
     EGLDisplay  mEgl;
     EGLDisplay  mEglContext;
