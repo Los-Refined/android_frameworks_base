@@ -221,6 +221,18 @@ public final class PlayIntegritySpoofService {
         return sInstance;
     }
 
+    /** Explicitly reloads the configuration after a system-server settings change. */
+    public synchronized void loadConfig() {
+        synchronized (mLoadLock) {
+            mConfigLoaded = false;
+            mPropsSpoofed = false;
+            mProviderSpoofed = false;
+            mSignatureSpoofed = false;
+            mLastLoadAttempt = 0;
+        }
+        ensureLoaded();
+    }
+
     private static boolean canLoadNow() {
         if (ActivityThread.isSystem()) {
             return "1".equals(SystemProperties.get("sys.boot_completed"));
@@ -712,6 +724,10 @@ public final class PlayIntegritySpoofService {
         Log.i(TAG, "KeyStore provider spoofing enabled");
     }
 
+    public void spoofProvider(String processName) {
+        if (isDroidGuard(processName)) spoofProvider();
+    }
+
     private static native boolean nativeSpoofProperties(
             String[] keys, String[] values, boolean debug);
 
@@ -743,28 +759,17 @@ public final class PlayIntegritySpoofService {
             if (mDebug) Log.d(TAG, "Couldn't clear PackageInfoCache: " + e);
         }
 
-        try {
-            Field creatorsField = findField(Parcel.class, "mCreators");
-            creatorsField.setAccessible(true);
-            Map<?, ?> mCreators = (Map<?, ?>) creatorsField.get(null);
-            if (mCreators != null) mCreators.clear();
-            creatorsField.setAccessible(false);
-        } catch (Exception e) {
-            if (mDebug) Log.d(TAG, "Couldn't clear Parcel mCreators: " + e);
-        }
-
-        try {
-            Field creatorsField = findField(Parcel.class, "sPairedCreators");
-            creatorsField.setAccessible(true);
-            Map<?, ?> sPairedCreators = (Map<?, ?>) creatorsField.get(null);
-            if (sPairedCreators != null) sPairedCreators.clear();
-            creatorsField.setAccessible(false);
-        } catch (Exception e) {
-            if (mDebug) Log.d(TAG, "Couldn't clear Parcel sPairedCreators: " + e);
-        }
+        // Parcel reads both creator caches under sPairedCreators. Removing only the
+        // PackageInfo entries through Parcel's synchronized helper avoids racing a
+        // concurrent unmarshalling operation and avoids invalidating unrelated creators.
+        Parcel.removeParcelableCreator(PackageInfo.class);
 
         mSignatureSpoofed = true;
         Log.i(TAG, "Signature spoofing enabled via Parcelable.Creator");
+    }
+
+    public void spoofSignature(String processName) {
+        if (isDroidGuard(processName)) spoofSignature();
     }
 
     private Field findField(Class<?> clazz, String fieldName) throws NoSuchFieldException {
@@ -979,6 +984,22 @@ public final class PlayIntegritySpoofService {
         }
 
         return null;
+    }
+
+    public String getSpoofedBuildField(String key) {
+        if (key == null) return null;
+        ensureLoaded();
+        return mConfigLoaded ? mBuildFields.get(key) : null;
+    }
+
+    public String getSpoofVendingFinger() {
+        ensureLoaded();
+        return mConfigLoaded && mSpoofVendingBuild ? mBuildFields.get("FINGERPRINT") : null;
+    }
+
+    public boolean isSpoofBuildEnabled() {
+        ensureLoaded();
+        return mSpoofBuild && mConfigLoaded;
     }
 
     public boolean isSpoofSignatureEnabled() {

@@ -14373,6 +14373,24 @@ public final class Settings {
          * @hide
          */
         public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";
+
+        /**
+         * Whether the optional Tensor feature spoof is enabled for selected packages.
+         * @hide
+         */
+        public static final String PI_TENSOR_SPOOF = "pi_tensor_spoof";
+
+        /**
+         * Wall-clock deadline for a timed Tensor spoof session, or zero for no deadline.
+         * @hide
+         */
+        public static final String PI_TENSOR_SPOOF_EXPIRES_AT = "pi_tensor_spoof_expires_at";
+
+        /**
+         * Comma-separated packages that receive Tensor features while the spoof is active.
+         * @hide
+         */
+        public static final String PI_TENSOR_TARGETS = "tensor_targets";
     }
 
     /**

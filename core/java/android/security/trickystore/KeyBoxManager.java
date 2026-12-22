@@ -60,6 +60,8 @@ public class KeyBoxManager {
     private volatile Map<String, KeyBox> mKeyboxes = Collections.emptyMap();
 
     private static final Pattern PEM_HEADER = Pattern.compile("-----BEGIN ([^-]+)-----");
+    private static final Pattern PEM_BLOCK = Pattern.compile(
+            "-----BEGIN ([^-\\r\\n]+)-----([\\s\\S]*?)-----END \\1-----");
     private static final Pattern XML_COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
     // Remove invisible copy/paste markers before XML and PEM parsing.
     private static final Pattern ZERO_WIDTH = Pattern.compile("[\\u200B-\\u200D\\u2060\\uFEFF]");
@@ -73,11 +75,18 @@ public class KeyBoxManager {
 
     /** @hide */
     public static class KeyBox {
+        /** Algorithm of the signing key, normally "EC" or "RSA". */
+        public final String algorithm;
         public final KeyPair keyPair;
         public final List<Certificate> certificates;
         private volatile X500Name mIssuerSubject;
 
         public KeyBox(KeyPair keyPair, List<Certificate> certificates) {
+            this(null, keyPair, certificates);
+        }
+
+        public KeyBox(String algorithm, KeyPair keyPair, List<Certificate> certificates) {
+            this.algorithm = algorithm;
             this.keyPair = keyPair;
             this.certificates = Collections.unmodifiableList(new ArrayList<>(certificates));
         }
@@ -111,7 +120,17 @@ public class KeyBoxManager {
     }
 
     public KeyBox getKeybox(String algorithm) {
-        return mKeyboxes.get(algorithm);
+        return mKeyboxes.get(normalizeAlgorithm(algorithm));
+    }
+
+    /** Returns the matching keybox, falling back to the other issuer algorithm if needed. */
+    public KeyBox getKeyboxForLeaf(String subjectAlgorithm) {
+        final Map<String, KeyBox> keyboxes = mKeyboxes;
+        final String normalized = normalizeAlgorithm(subjectAlgorithm);
+        final KeyBox exact = normalized == null ? null : keyboxes.get(normalized);
+        if (exact != null) return exact;
+        final String alternate = "EC".equals(normalized) ? "RSA" : "EC";
+        return keyboxes.get(alternate);
     }
 
     /**
@@ -150,6 +169,8 @@ public class KeyBoxManager {
         if (unsafeXml(xmlContent)) {
             return "Keybox is oversized or contains prohibited XML declarations";
         }
+        String problem = TrickyStoreService.keyboxProblem(xmlContent);
+        if (problem != null) return problem;
         Map<String, KeyBox> checked = new java.util.HashMap<>();
         StringBuilder rejectionReason = new StringBuilder();
         return new KeyBoxManager().parseInto(checked, xmlContent, rejectionReason)
@@ -233,6 +254,7 @@ public class KeyBoxManager {
                         break;
 
                     case XmlPullParser.TEXT:
+                    case XmlPullParser.CDSECT:
                         String text = parser.getText();
                         if (text != null) {
                             if (inPrivateKey && privateKeyBuilder != null) {
@@ -332,20 +354,12 @@ public class KeyBoxManager {
     private boolean processKeybox(Map<String, KeyBox> target, String algorithm, String privateKeyPem,
             List<String> certificatePems, StringBuilder rejectionReason) {
         try {
-            String normalizedAlgorithm;
-            switch (algorithm.toLowerCase(Locale.ROOT)) {
-                case "ec":
-                case "ecdsa":
-                    normalizedAlgorithm = "EC";
-                    break;
-                case "rsa":
-                    normalizedAlgorithm = "RSA";
-                    break;
-                default:
-                    Log.w(TAG, "Unsupported keybox algorithm: " + algorithm);
-                    setRejectionReason(rejectionReason,
-                            "Unsupported keybox algorithm: " + algorithm);
-                    return false;
+            String normalizedAlgorithm = normalizeAlgorithm(algorithm);
+            if (normalizedAlgorithm == null) {
+                Log.w(TAG, "Unsupported keybox algorithm: " + algorithm);
+                setRejectionReason(rejectionReason,
+                        "Unsupported keybox algorithm: " + algorithm);
+                return false;
             }
             if (target.containsKey(normalizedAlgorithm)) {
                 Log.w(TAG, "Duplicate keybox algorithm: " + normalizedAlgorithm);
@@ -378,7 +392,8 @@ public class KeyBoxManager {
             X509Certificate issuer = (X509Certificate) certificates.get(0);
             validateCertificateChain(certificates);
             target.put(normalizedAlgorithm,
-                    new KeyBox(new KeyPair(issuer.getPublicKey(), privateKey), certificates));
+                    new KeyBox(normalizedAlgorithm,
+                            new KeyPair(issuer.getPublicKey(), privateKey), certificates));
             Log.i(TAG, "Validated keybox for algorithm: " + normalizedAlgorithm);
             return true;
         } catch (Exception e) {
@@ -448,7 +463,8 @@ public class KeyBoxManager {
 
     /**
      * Order an unordered certificate list from the key-matching leaf to its issuer.
-     * Reject ambiguous or disconnected chains; keep strict signature and date checks.
+     * Reject ambiguous or disconnected chains while allowing an expired keybox to
+     * load, matching EvoX's framework behavior. Settings still reports expiry to the user.
      * A keybox is allowed to end at an intermediate without a self-signed root.
      */
     private static List<Certificate> orderChain(PrivateKey privateKey, String algorithm,
@@ -532,7 +548,6 @@ public class KeyBoxManager {
             throws Exception {
         for (int i = 0; i < certificates.size(); i++) {
             X509Certificate certificate = (X509Certificate) certificates.get(i);
-            certificate.checkValidity();
             if (i + 1 < certificates.size()) {
                 X509Certificate issuer = (X509Certificate) certificates.get(i + 1);
                 if (!certificate.getIssuerX500Principal().equals(issuer.getSubjectX500Principal())) {
@@ -561,7 +576,11 @@ public class KeyBoxManager {
             return parseRsaPrivateKey(keyBytes);
         }
 
-        if ("PRIVATE KEY".equals(pemType) || "ENCRYPTED PRIVATE KEY".equals(pemType)) {
+        if ("ENCRYPTED PRIVATE KEY".equals(pemType)) {
+            throw new IllegalArgumentException("Encrypted private keys are not supported");
+        }
+
+        if ("PRIVATE KEY".equals(pemType)) {
             PrivateKeyInfo pkInfo = PrivateKeyInfo.getInstance(keyBytes);
             if ("RSA".equals(algorithm)) {
                 return new KeyFactorySpi().generatePrivate(pkInfo);
@@ -621,18 +640,23 @@ public class KeyBoxManager {
     private String detectPemType(String pem) {
         if (pem == null) return null;
         Matcher m = PEM_HEADER.matcher(pem);
-        return m.find() ? m.group(1).trim().toUpperCase() : null;
+        return m.find() ? m.group(1).trim().toUpperCase(Locale.ROOT) : null;
     }
 
     private byte[] parsePemContent(String pem) {
         if (pem == null || pem.trim().isEmpty()) {
             throw new IllegalArgumentException("Missing PEM data");
         }
-        String base64 = pem
-            .replaceAll("-----BEGIN [^-]+-----", "")
-            .replaceAll("-----END [^-]+-----", "")
-            .replaceAll("\\s", "");
-        return Base64.getDecoder().decode(base64);
+        Matcher matcher = PEM_BLOCK.matcher(pem);
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException("Invalid PEM envelope");
+        }
+        String base64 = matcher.group(2).replaceAll("\\s", "");
+        try {
+            return Base64.getDecoder().decode(base64);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid PEM base64", e);
+        }
     }
 
     /**
@@ -958,9 +982,17 @@ public class KeyBoxManager {
         return upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY");
     }
 
+    private static String normalizeAlgorithm(String algorithm) {
+        if (algorithm == null) return null;
+        String normalized = algorithm.trim().toLowerCase(Locale.ROOT);
+        if ("ec".equals(normalized) || "ecdsa".equals(normalized)) return "EC";
+        if ("rsa".equals(normalized)) return "RSA";
+        return null;
+    }
+
     public static String sanitizeXml(String content) {
         content = content.trim();
-        String[] boms = {"﻿", "￾", "\u0000﻿"};
+        String[] boms = {"﻿", "￾", "\u0000﻿", "\u0000"};
         for (String bom : boms) {
             if (content.startsWith(bom)) {
                 content = content.substring(bom.length());

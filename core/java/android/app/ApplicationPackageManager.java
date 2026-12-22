@@ -217,6 +217,44 @@ public class ApplicationPackageManager extends PackageManager {
 
     private final boolean mUseSystemFeaturesCache;
 
+    // Tensor feature spoof state is cached and refreshed by a ContentObserver. This keeps
+    // hasSystemFeature() off the Settings provider hot path and mirrors the portable part of
+    // EvoX's feature injection without requiring its PixelProps stack.
+    private static volatile boolean sTensorGlobalEnabled;
+    private static volatile long sTensorExpiresAt;
+    private static volatile Set<String> sTensorTargets = Collections.emptySet();
+    private static boolean sSpoofObserverRegistered;
+    private static final ArraySet<String> FEATURES_TENSOR = new ArraySet<>();
+    private static final ArraySet<String> TENSOR_CODENAMES = new ArraySet<>();
+    private static final boolean IS_TENSOR_DEVICE;
+
+    static {
+        Collections.addAll(FEATURES_TENSOR,
+                "com.google.android.feature.PIXEL_2026_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2026_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2025_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2025_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2024_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2024_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2023_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2023_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2022_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2022_MIDYEAR_EXPERIENCE",
+                "com.google.android.feature.PIXEL_2021_EXPERIENCE");
+        Collections.addAll(TENSOR_CODENAMES,
+                "stallion", "blazer", "frankel", "mustang", "tegu", "comet", "komodo",
+                "caiman", "tokay", "akita", "husky", "shiba", "felix", "tangorpro",
+                "lynx", "cheetah", "panther", "bluejay", "oriole", "raven");
+        String device = SystemProperties.get("ro.losrefined.device", "");
+        if (device.isEmpty()) device = SystemProperties.get("ro.product.device", "");
+        IS_TENSOR_DEVICE = TENSOR_CODENAMES.contains(device);
+    }
+
+    private static boolean isTensorSpoofActive() {
+        if (!sTensorGlobalEnabled) return false;
+        return sTensorExpiresAt <= 0L || System.currentTimeMillis() < sTensorExpiresAt;
+    }
+
     UserManager getUserManager() {
         if (mUserManager == null) {
             mUserManager = UserManager.get(mContext);
@@ -793,12 +831,28 @@ public class ApplicationPackageManager extends PackageManager {
             if (parceledList == null) {
                 return new FeatureInfo[0];
             }
-            final List<FeatureInfo> list = parceledList.getList();
-            final FeatureInfo[] res = new FeatureInfo[list.size()];
-            for (int i = 0; i < res.length; i++) {
-                res[i] = list.get(i);
+            final List<FeatureInfo> list = new ArrayList<>(parceledList.getList());
+            final String callingPackage = ActivityThread.currentPackageName();
+            final Set<String> targets = sTensorTargets;
+            if (!IS_TENSOR_DEVICE && isTensorSpoofActive() && callingPackage != null
+                    && targets.contains(callingPackage)) {
+                for (String feature : FEATURES_TENSOR) {
+                    boolean exists = false;
+                    for (FeatureInfo info : list) {
+                        if (feature.equals(info.name)) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) {
+                        FeatureInfo info = new FeatureInfo();
+                        info.name = feature;
+                        info.version = 0;
+                        list.add(info);
+                    }
+                }
             }
-            return res;
+            return list.toArray(new FeatureInfo[0]);
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
@@ -854,6 +908,13 @@ public class ApplicationPackageManager extends PackageManager {
             Boolean spoofedResult = pifService.hasSystemFeature(name, version);
             if (spoofedResult != null) {
                 return spoofedResult;
+            }
+        }
+        if (!IS_TENSOR_DEVICE && name != null && FEATURES_TENSOR.contains(name)) {
+            String callingPackage = ActivityThread.currentPackageName();
+            if (isTensorSpoofActive() && callingPackage != null
+                    && sTensorTargets.contains(callingPackage)) {
+                return true;
             }
         }
         Boolean maybeHasSystemFeature = RoSystemFeatures.maybeHasFeature(name, version);
@@ -2308,6 +2369,54 @@ public class ApplicationPackageManager extends PackageManager {
         mContext = context;
         mPM = pm;
         mUseSystemFeaturesCache = isSystemFeaturesCacheAvailable();
+        if (!Process.isIsolated()) registerSpoofSettingsObserver();
+    }
+
+    private void registerSpoofSettingsObserver() {
+        synchronized (ApplicationPackageManager.class) {
+            if (sSpoofObserverRegistered) return;
+            sSpoofObserverRegistered = true;
+        }
+        final ContentResolver resolver = mContext.getContentResolver();
+        final Runnable refresh = () -> {
+            try {
+                sTensorGlobalEnabled = Settings.Secure.getInt(
+                        resolver, Settings.Secure.PI_TENSOR_SPOOF, 0) == 1;
+                sTensorExpiresAt = Settings.Secure.getLong(
+                        resolver, Settings.Secure.PI_TENSOR_SPOOF_EXPIRES_AT, 0L);
+                String raw = Settings.Secure.getString(
+                        resolver, Settings.Secure.PI_TENSOR_TARGETS);
+                if (raw == null || raw.trim().isEmpty()) {
+                    sTensorTargets = Collections.emptySet();
+                } else {
+                    ArraySet<String> targets = new ArraySet<>();
+                    for (String target : raw.split(",")) {
+                        if (!target.trim().isEmpty()) targets.add(target.trim());
+                    }
+                    sTensorTargets = targets;
+                }
+            } catch (Throwable ignored) {
+                // Settings provider may not be ready in early system processes.
+            }
+        };
+        try {
+            android.database.ContentObserver observer =
+                    new android.database.ContentObserver(null) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            refresh.run();
+                        }
+                    };
+            resolver.registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.PI_TENSOR_SPOOF), false, observer);
+            resolver.registerContentObserver(Settings.Secure.getUriFor(
+                    Settings.Secure.PI_TENSOR_SPOOF_EXPIRES_AT), false, observer);
+            resolver.registerContentObserver(Settings.Secure.getUriFor(
+                    Settings.Secure.PI_TENSOR_TARGETS), false, observer);
+        } catch (Throwable ignored) {
+            // Safe defaults leave Tensor spoofing disabled.
+        }
+        refresh.run();
     }
 
     @RavenwoodIgnore

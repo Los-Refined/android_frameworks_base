@@ -19,6 +19,7 @@ package android.security.trickystore;
 import android.app.ActivityManager;
 import android.app.IActivityManager;
 import android.os.RemoteException;
+import android.os.Process;
 import android.os.SystemClock;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -76,9 +77,9 @@ public class TrickyStoreService {
         }
     }
 
-    // Revocation check runs from system_server over the network (background thread,
-    // 24h cooldown) and is logging-only — it never changes keybox state.
-    private static final boolean ENABLE_REVOCATION_CHECK = false;
+    // Revocation is checked asynchronously so attestation never blocks on the network.
+    // Results are logging-only; neither a live nor an offline result changes keybox state.
+    private static final boolean ENABLE_REVOCATION_CHECK = true;
 
     // Publish package policy atomically. An attestation cannot see half a refresh.
     private volatile Map<String, Mode> mPackageModes = Collections.emptyMap();
@@ -89,7 +90,7 @@ public class TrickyStoreService {
     // exhausted RKP key pool) doesn't force GENERATE mode until the next reboot.
     private static final long TEE_RECHECK_COOLDOWN_MS = 5L * 60 * 1000L;
     private volatile long mTeeCheckedAtMs = 0L;
-    private volatile long mLastRevocationCheckMs = 0L;
+    private volatile long mLastRevocationAttemptMs = 0L;
     private volatile long mLastTargetsRefreshMs = 0L;
     private static final long TARGETS_REFRESH_COOLDOWN_MS = 5_000L;
     // Most attestations call into keybox and patch configuration repeatedly. These
@@ -98,12 +99,32 @@ public class TrickyStoreService {
     private static final long CONFIG_REFRESH_COOLDOWN_MS = 5_000L;
     private final Object mKeyboxRefreshLock = new Object();
     private final Object mPatchRefreshLock = new Object();
+    private final Object mRevocationLock = new Object();
     private volatile long mLastKeyboxRefreshElapsedMs = 0L;
     private volatile long mLastPatchRefreshElapsedMs = 0L;
     private static final long REVOCATION_CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000L;
+    private static final long REVOCATION_RETRY_MS = 60 * 60 * 1000L;
     private static final long CACHE_TRUST_WINDOW_MS = 7L * 24 * 60 * 60 * 1000L;
+    private static final int MAX_KEYBOX_PAYLOAD_CHARS = 2 * 1024 * 1024;
     private static final java.io.File REVOCATION_CACHE_FILE =
         new java.io.File("/data/system/trickystore/revocation_cache.json");
+    private static final java.io.File REVOCATION_CHECKED_FILE =
+        new java.io.File("/data/system/trickystore/revocation_checked_at");
+    private static final int MAX_REVOCATION_RESPONSE_BYTES = 2 * 1024 * 1024;
+    private volatile boolean mRevocationCacheLoaded;
+    private volatile Map<String, CachedRevocation> mCachedRevocations =
+            Collections.emptyMap();
+
+    /** Revocation status reported to the system-server integration. */
+    public static final String REVOCATION_OK = "OK";
+    public static final String REVOCATION_REVOKED = "REVOKED";
+    public static final String REVOCATION_SUSPENDED = "SUSPENDED";
+
+    public interface RevocationListener {
+        void onRevocationChecked(String keyboxXml, String status, String reason);
+    }
+
+    private volatile RevocationListener mRevocationListener;
     private volatile PatchConfig mPatchConfig =
             new PatchConfig(null, Collections.emptyMap());
     // Attesting through a hooked process breaks STRONG — always skipped
@@ -119,6 +140,43 @@ public class TrickyStoreService {
             "com.topjohnwu.lsplant.manager",
             "me.weishu.exposed"
     );
+    public static final java.util.Set<String> UNNECESSARY_PACKAGES = java.util.Set.of(
+            "com.topjohnwu.magisk", "io.github.vvb2060.magisk", "io.github.huskydg.magisk",
+            "me.weishu.kernelsu", "com.rifsxd.ksunext", "com.sukisu.ultra",
+            "me.bmax.apatch", "me.garfieldhan.apatch.next", "com.termux",
+            "bin.mt.plus", "bin.mt.plus.canary", "xzr.konabess",
+            "io.github.a13e300.ksuwebui", "moe.shizuku.privileged.api",
+            "com.dergoogler.mmrl", "com.dergoogler.mmrl.wx", "org.swiftapps.swiftbackup",
+            "com.google.android.apps.docs.editors.docs", "com.google.android.apps.docs.editors.sheets",
+            "com.google.android.apps.docs.editors.slides", "com.google.android.keep",
+            "com.google.android.apps.maps", "com.google.earth", "com.google.android.apps.translate",
+            "com.android.chrome", "com.google.android.youtube", "com.google.android.apps.youtube.music",
+            "org.zwanoo.android.speedtest"
+    );
+    public static final java.util.Set<String> AUTO_TARGET_EXCLUDED_PACKAGES = java.util.Set.of(
+            "com.looker.droidify", "com.aurora.store", "io.github.muntashirakon.AppManager",
+            "io.github.muntashirakon.AppManager.debug", "com.tsng.hidemyapplist",
+            "org.frknkrc44.hma_oss", "eu.darken.sdmse", "me.gm.cleaner",
+            "com.speedsoftware.rootexplorer", "com.mixplorer", "com.merxury.blocker",
+            "rikka.appops", "com.piriform.ccleaner", "io.github.vvb2060.magisk.lite",
+            "com.resukisu.resukisu", "com.v2ray.ang", "com.github.shadowsocks",
+            "com.github.metacubex.clash.meta", "com.github.kr328.clash.monet"
+    );
+    private static final String[] AUTO_TARGET_EXCLUDED_PREFIXES = {
+            "org.fdroid.", "org.lsposed.", "io.github.lsposed."
+    };
+
+    public static boolean isAutoTargetExcluded(String pkg) {
+        if (pkg == null || XPOSED_PACKAGES.contains(pkg)
+                || UNNECESSARY_PACKAGES.contains(pkg)
+                || AUTO_TARGET_EXCLUDED_PACKAGES.contains(pkg)) {
+            return true;
+        }
+        for (String prefix : AUTO_TARGET_EXCLUDED_PREFIXES) {
+            if (pkg.startsWith(prefix)) return true;
+        }
+        return false;
+    }
     // Default TrickyStore targets, in the same syntax as SPOOF_TRICKYSTORE_TARGET:
     // "pkg" is AUTO, "pkg?" leaf hack, "pkg!" cert generation, "pkg-" skip.
     // AxSpoofManager writes this into a target setting that was never set, so a
@@ -153,6 +211,16 @@ public class TrickyStoreService {
             "com.chunqiunativecheck?"
     );
     private volatile String mLastKeyboxFingerprint = null;
+
+    private static final class CachedRevocation {
+        final String status;
+        final long checkedAtMs;
+
+        CachedRevocation(String status, long checkedAtMs) {
+            this.status = status;
+            this.checkedAtMs = checkedAtMs;
+        }
+    }
 
     private final KeyBoxManager mKeyBoxManager;
 
@@ -305,18 +373,25 @@ public class TrickyStoreService {
             mLastKeyboxFingerprint = null;
             return;
         }
-        String fingerprint = sha256(raw);
-        if (fingerprint.equals(mLastKeyboxFingerprint)) {
-            return;
-        }
         String xml = decodeKeybox(raw);
         if (xml == null) {
             Log.e(TAG, "Keybox payload not recognised as XML or base64-encoded XML");
             return;
         }
+        String fingerprint = sha256(raw);
+        List<String> serials = extractCertSerials(xml);
+        if (fingerprint.equals(mLastKeyboxFingerprint)) {
+            return;
+        }
         try {
+            String problem = keyboxProblem(xml);
+            if (problem != null) {
+                mLastKeyboxFingerprint = null;
+                Log.e(TAG, "Keybox validation failed: " + problem);
+                return;
+            }
             if (ENABLE_REVOCATION_CHECK) {
-                checkKeyboxRevocation(xml);
+                checkKeyboxRevocation(xml, serials);
             }
             if (!mKeyBoxManager.parseKeybox(xml)) {
                 // Rejected as incomplete: the previous keyboxes stay loaded. Don't record
@@ -335,6 +410,27 @@ public class TrickyStoreService {
             mLastKeyboxFingerprint = null;
             Log.e(TAG, "Failed to update keybox", e);
         }
+    }
+
+    private static final java.util.regex.Pattern KEY_ECDSA =
+            java.util.regex.Pattern.compile(
+                    "<Key\\s[^>]*?algorithm\\s*=\\s*[\\\"'](?:ecdsa|ec)[\\\"']",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern KEY_RSA =
+            java.util.regex.Pattern.compile(
+                    "<Key\\s[^>]*?algorithm\\s*=\\s*[\\\"']rsa[\\\"']",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Structural validation shared by the framework loader and Settings importers. */
+    public static String keyboxProblem(String xml) {
+        if (xml == null || xml.trim().isEmpty()) return "Keybox is empty";
+        if (!KEY_ECDSA.matcher(xml).find() && !KEY_RSA.matcher(xml).find()) {
+            return "No ECDSA or RSA key block";
+        }
+        if (!xml.contains("<serial>") && !xml.contains("DeviceID")) {
+            return "No serial or DeviceID";
+        }
+        return null;
     }
 
     private static String sha256(String text) {
@@ -361,19 +457,30 @@ public class TrickyStoreService {
         return text.substring(index).trim();
     }
 
-    private String decodeKeybox(String payload) {
+    public static String decodeKeybox(String payload) {
+        if (payload == null) return null;
         String trimmed = stripLeadingKeyboxMarkers(payload);
         if (trimmed.startsWith("<")) {
             return trimmed;
         }
+        String compact = trimmed.replaceAll("\\s", "");
+        if (compact.isEmpty() || compact.length() > MAX_KEYBOX_PAYLOAD_CHARS) {
+            return null;
+        }
+        byte[] decoded;
         try {
-            byte[] decoded = Base64.getDecoder().decode(trimmed);
-            String asXml = stripLeadingKeyboxMarkers(
-                    new String(decoded, StandardCharsets.UTF_8));
-            if (asXml.startsWith("<")) {
-                return asXml;
+            decoded = Base64.getDecoder().decode(compact);
+        } catch (IllegalArgumentException standardFailure) {
+            try {
+                decoded = Base64.getUrlDecoder().decode(compact);
+            } catch (IllegalArgumentException urlFailure) {
+                return null;
             }
-        } catch (IllegalArgumentException ignored) {
+        }
+        if (decoded.length > MAX_KEYBOX_PAYLOAD_CHARS) return null;
+        String asXml = stripLeadingKeyboxMarkers(new String(decoded, StandardCharsets.UTF_8));
+        if (asXml.startsWith("<")) {
+            return asXml;
         }
         return null;
     }
@@ -573,100 +680,276 @@ public class TrickyStoreService {
         }
     }
 
-    private void checkKeyboxRevocation(String xml) {
-        long now = System.currentTimeMillis();
-        if (now - mLastRevocationCheckMs < REVOCATION_CHECK_COOLDOWN_MS) {
-            Log.d(TAG, "Skipping revocation check — ran within 24h");
-            return;
+    private void checkKeyboxRevocation(List<String> serials) {
+        checkKeyboxRevocation(null, serials);
+    }
+
+    private void checkKeyboxRevocation(String xml, List<String> serials) {
+        if (serials == null || serials.isEmpty()) return;
+        // This class is also initialized inside target application processes by the
+        // certificate post-processor. Only system_server may perform the network check or
+        // touch the private revocation cache; an app process must never turn a valid keybox
+        // import into a permission failure or a network side effect.
+        if (Process.myUid() != Process.SYSTEM_UID) return;
+        final long now = System.currentTimeMillis();
+        synchronized (mRevocationLock) {
+            if (mLastRevocationAttemptMs == 0L) {
+                mLastRevocationAttemptMs = readRevocationCheckedAt();
+            }
+            if (now - mLastRevocationAttemptMs < REVOCATION_CHECK_COOLDOWN_MS) {
+                Log.d(TAG, "Skipping revocation check — attempted within 24h");
+                return;
+            }
+            // Reserve the cooldown before starting the thread. Multiple attestation
+            // callers must not create a network request storm during boot.
+            mLastRevocationAttemptMs = now;
         }
+
         new Thread(() -> {
+            java.net.HttpURLConnection conn = null;
             try {
-                List<String> serials = extractCertSerials(xml);
-                if (serials.isEmpty()) return;
                 java.net.URL url = new java.net.URL(
                         "https://android.googleapis.com/attestation/status?encrypted=0");
-                java.net.HttpURLConnection conn =
-                        (java.net.HttpURLConnection) url.openConnection();
+                conn = (java.net.HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(10_000);
                 conn.setReadTimeout(10_000);
+                conn.setUseCaches(false);
                 if (conn.getResponseCode() != java.net.HttpURLConnection.HTTP_OK) {
-                    checkCachedRevocation(serials);
+                    String cached = findCachedRevocation(serials);
+                    logCachedRevocation(serials);
+                    if (xml != null && cached != null) {
+                        reportRevocation(xml, cached, "");
+                    }
+                    scheduleRevocationRetry(now);
                     return;
                 }
-                String body = new String(
-                        conn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                String body = readResponse(conn);
                 org.json.JSONObject entries =
                         new org.json.JSONObject(body).optJSONObject("entries");
-                if (entries == null) return;
+                if (entries == null) {
+                    throw new java.io.IOException("Revocation response has no entries");
+                }
+                String badStatus = null;
+                String badSerial = null;
+                String reason = "";
                 for (String serial : serials) {
                     org.json.JSONObject entry = entries.optJSONObject(serial);
                     if (entry == null) continue;
-                    String status = entry.optString("status", "").toUpperCase(java.util.Locale.US);
-                    if ("REVOKED".equals(status) || "SUSPENDED".equals(status)) {
-                        Log.w(TAG, "Keybox serial " + serial + " is " + status +
-                                " — attestation may fail");
-                        writeCachedRevokedSerial(serial);
+                    String status = entry.optString("status", "")
+                            .toUpperCase(java.util.Locale.US);
+                    if (isBlockingRevocationStatus(status)) {
+                        badStatus = status;
+                        badSerial = serial;
+                        reason = entry.optString("reason", "");
+                        break;
                     }
                 }
-                mLastRevocationCheckMs = now;
-            } catch (Exception e) {
-                Log.w(TAG, "Keybox revocation check failed, trying offline cache", e);
-                try {
-                    checkCachedRevocation(extractCertSerials(xml));
-                } catch (Exception inner) {
-                    Log.w(TAG, "Offline revocation cache check also failed", inner);
+                if (badStatus != null) {
+                    cacheRevocation(java.util.Collections.singletonList(badSerial), badStatus, now);
+                    Log.w(TAG, "Keybox serial " + badSerial + " is " + badStatus
+                            + " — attestation may fail");
                 }
+                writeRevocationCheckedAt(now);
+                if (xml != null) {
+                    reportRevocation(xml, badStatus == null ? REVOCATION_OK : badStatus, reason);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Keybox revocation check failed, using bounded offline cache", e);
+                String cached = findCachedRevocation(serials);
+                logCachedRevocation(serials);
+                if (xml != null && cached != null) {
+                    reportRevocation(xml, cached, "");
+                }
+                scheduleRevocationRetry(now);
+            } finally {
+                if (conn != null) conn.disconnect();
             }
         }, "TrickyStore-RevocationCheck").start();
     }
 
-    /**
-     * Writes [serial] to a small private cache file so a later network
-     * failure can still flag it. Downgrade-only: this cache is only ever
-     * consulted to log a warning, never to assert a keybox is safe.
-     */
-    private void writeCachedRevokedSerial(String serial) {
+    public void setRevocationListener(RevocationListener listener) {
+        mRevocationListener = listener;
+    }
+
+    private void reportRevocation(String xml, String status, String reason) {
+        RevocationListener listener = mRevocationListener;
+        if (listener == null || xml == null) return;
+        try {
+            listener.onRevocationChecked(xml, status, reason == null ? "" : reason);
+        } catch (Exception e) {
+            Log.w(TAG, "Revocation listener failed", e);
+        }
+    }
+
+    public void resetRevocationCooldown() {
+        if (Process.myUid() != Process.SYSTEM_UID) return;
+        synchronized (mRevocationLock) {
+            mLastRevocationAttemptMs = 0L;
+            writeRevocationCheckedAt(0L);
+        }
+    }
+
+    public void checkRevocationIfDue() {
+        if (!ENABLE_REVOCATION_CHECK || Process.myUid() != Process.SYSTEM_UID) return;
+        FetchResult fetched = fetchFromAms(am -> am.getSpoofTrickyStoreKeyBox());
+        String xml = fetched.success && fetched.value != null
+                ? decodeKeybox(fetched.value) : null;
+        if (xml != null) checkKeyboxRevocation(xml, extractCertSerials(xml));
+    }
+
+    private static long readRevocationCheckedAt() {
+        try {
+            return Long.parseLong(new String(
+                    java.nio.file.Files.readAllBytes(REVOCATION_CHECKED_FILE.toPath()),
+                    StandardCharsets.UTF_8).trim());
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static void writeRevocationCheckedAt(long time) {
+        try {
+            REVOCATION_CHECKED_FILE.getParentFile().mkdirs();
+            java.nio.file.Files.write(REVOCATION_CHECKED_FILE.toPath(),
+                    Long.toString(time).getBytes(StandardCharsets.UTF_8));
+            android.system.Os.chmod(REVOCATION_CHECKED_FILE.getAbsolutePath(), 0600);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to write revocation check time", e);
+        }
+    }
+
+    private void scheduleRevocationRetry(long now) {
+        synchronized (mRevocationLock) {
+            mLastRevocationAttemptMs = now - REVOCATION_CHECK_COOLDOWN_MS
+                    + REVOCATION_RETRY_MS;
+        }
+    }
+
+    private static boolean isBlockingRevocationStatus(String status) {
+        return "REVOKED".equals(status) || "SUSPENDED".equals(status);
+    }
+
+    private static String readResponse(java.net.HttpURLConnection conn) throws java.io.IOException {
+        try (java.io.InputStream input = conn.getInputStream();
+                java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                if (total > MAX_REVOCATION_RESPONSE_BYTES) {
+                    throw new java.io.IOException("Revocation response is too large");
+                }
+                output.write(buffer, 0, count);
+            }
+            return output.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+
+    private void logCachedRevocation(List<String> serials) {
+        String status = findCachedRevocation(serials);
+        if (status != null) {
+            Log.w(TAG, "Keybox is covered by cached revocation status " + status
+                    + " while the live check is unavailable; keybox remains loaded");
+        }
+    }
+
+    private String findCachedRevocation(List<String> serials) {
+        if (serials == null || serials.isEmpty()) return null;
+        loadRevocationCache();
+        final long now = System.currentTimeMillis();
+        Map<String, CachedRevocation> cache = mCachedRevocations;
+        for (String serial : serials) {
+            CachedRevocation entry = cache.get(serial);
+            if (entry == null) continue;
+            if (now - entry.checkedAtMs <= CACHE_TRUST_WINDOW_MS
+                    && isBlockingRevocationStatus(entry.status)) {
+                return entry.status;
+            }
+        }
+        return null;
+    }
+
+    private void loadRevocationCache() {
+        if (mRevocationCacheLoaded) return;
+        synchronized (mRevocationLock) {
+            if (mRevocationCacheLoaded) return;
+            Map<String, CachedRevocation> loaded = new HashMap<>();
+            try {
+                if (REVOCATION_CACHE_FILE.exists()
+                        && REVOCATION_CACHE_FILE.length() <= 64 * 1024) {
+                    String content = new String(
+                            java.nio.file.Files.readAllBytes(REVOCATION_CACHE_FILE.toPath()),
+                            StandardCharsets.UTF_8);
+                    org.json.JSONObject root = new org.json.JSONObject(content);
+                    org.json.JSONObject entries = root.optJSONObject("entries");
+                    if (entries != null) {
+                        java.util.Iterator<String> names = entries.keys();
+                        while (names.hasNext()) {
+                            String serial = names.next();
+                            org.json.JSONObject value = entries.optJSONObject(serial);
+                            if (value == null) continue;
+                            String status = value.optString("status", "")
+                                    .toUpperCase(java.util.Locale.US);
+                            long checkedAt = value.optLong("checkedAt", 0L);
+                            if (isBlockingRevocationStatus(status) && checkedAt > 0L) {
+                                loaded.put(serial, new CachedRevocation(status, checkedAt));
+                            }
+                        }
+                    } else {
+                        // Read the one-entry format written by older builds.
+                        String serial = root.optString("serial", "");
+                        long checkedAt = root.optLong("cachedAt", 0L);
+                        if (!serial.isEmpty() && checkedAt > 0L) {
+                            loaded.put(serial, new CachedRevocation("REVOKED", checkedAt));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Ignoring invalid revocation cache", e);
+            }
+            mCachedRevocations = Collections.unmodifiableMap(loaded);
+            mRevocationCacheLoaded = true;
+        }
+    }
+
+    private void cacheRevocation(List<String> serials, String status, long checkedAt) {
+        synchronized (mRevocationLock) {
+            loadRevocationCache();
+            Map<String, CachedRevocation> updated = new HashMap<>(mCachedRevocations);
+            for (String serial : serials) {
+                updated.put(serial, new CachedRevocation(status, checkedAt));
+            }
+            mCachedRevocations = Collections.unmodifiableMap(updated);
+            writeRevocationCacheLocked(updated);
+        }
+    }
+
+    private void writeRevocationCacheLocked(Map<String, CachedRevocation> cache) {
         try {
             REVOCATION_CACHE_FILE.getParentFile().mkdirs();
-            org.json.JSONObject obj = new org.json.JSONObject();
-            obj.put("serial", serial);
-            obj.put("cachedAt", System.currentTimeMillis());
-            try (java.io.FileWriter fw = new java.io.FileWriter(REVOCATION_CACHE_FILE)) {
-                fw.write(obj.toString());
+            org.json.JSONObject entries = new org.json.JSONObject();
+            for (Map.Entry<String, CachedRevocation> item : cache.entrySet()) {
+                CachedRevocation value = item.getValue();
+                if (!isBlockingRevocationStatus(value.status)) continue;
+                entries.put(item.getKey(), new org.json.JSONObject()
+                        .put("status", value.status)
+                        .put("checkedAt", value.checkedAtMs));
+            }
+            org.json.JSONObject root = new org.json.JSONObject().put("entries", entries);
+            java.io.File temporary = java.io.File.createTempFile(
+                    "revocation_cache", ".tmp", REVOCATION_CACHE_FILE.getParentFile());
+            try (java.io.FileWriter writer = new java.io.FileWriter(temporary)) {
+                writer.write(root.toString());
+            }
+            android.system.Os.chmod(temporary.getAbsolutePath(), 0600);
+            if (!temporary.renameTo(REVOCATION_CACHE_FILE)) {
+                temporary.delete();
+                throw new java.io.IOException("Unable to atomically replace revocation cache");
             }
             android.system.Os.chmod(REVOCATION_CACHE_FILE.getAbsolutePath(), 0600);
         } catch (Exception e) {
             Log.w(TAG, "Failed to write revocation cache", e);
-        }
-    }
-
-    /**
-     * Logging-only fallback used when the live revocation fetch fails.
-     * Reads the cached bad serial, if any, and logs a warning if it matches
-     * one of the current keybox's serials and the cache is still within the
-     * trust window. Never mutates keybox state — that decision stays with
-     * the Settings UI layer.
-     */
-    private void checkCachedRevocation(List<String> serials) {
-        if (!REVOCATION_CACHE_FILE.exists()) return;
-        try {
-            String content = new String(
-                java.nio.file.Files.readAllBytes(REVOCATION_CACHE_FILE.toPath()),
-                StandardCharsets.UTF_8);
-            org.json.JSONObject obj = new org.json.JSONObject(content);
-            long cachedAt = obj.optLong("cachedAt", 0L);
-            if (cachedAt == 0L ||
-                System.currentTimeMillis() - cachedAt > CACHE_TRUST_WINDOW_MS) {
-                return;
-            }
-            String cachedSerial = obj.optString("serial", "");
-            if (!cachedSerial.isEmpty() && serials.contains(cachedSerial)) {
-                Log.w(TAG, "Keybox serial " + cachedSerial +
-                        " was cached as revoked/suspended (offline fallback,"
-                        + " live check unavailable)");
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to read revocation cache", e);
         }
     }
 
@@ -699,7 +982,7 @@ public class TrickyStoreService {
     }
 
     private boolean checkTeeBroken() {
-        final String alias = "TrickyStoreTeeCheck";
+        final String alias = "TrickyStoreTeeCheck-" + java.util.UUID.randomUUID();
         KeyStore ks = null;
         try {
             ks = KeyStore.getInstance("AndroidKeyStore");
@@ -712,7 +995,8 @@ public class TrickyStoreService {
                     alias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setAttestationChallenge(new byte[16]);
+                    .setAttestationChallenge(new byte[16])
+                    .setDevicePropertiesAttestationIncluded(true);
             kpg.initialize(builder.build());
             kpg.generateKeyPair();
             Log.i(TAG, "Attested key generation probe successful");
@@ -743,8 +1027,7 @@ public class TrickyStoreService {
             Mode mode = mPackageModes.get(pkg);
             if (mode == Mode.SKIP) continue;
             if (mode == Mode.LEAF_HACK) return true;
-            // AUTO keeps the real TEE chain while it is healthy. If the TEE is
-            // unavailable, needGenerate() selects the keybox fallback instead.
+            if (mode == Mode.AUTO && !isTeeBroken()) return true;
         }
         return false;
     }
@@ -771,6 +1054,18 @@ public class TrickyStoreService {
             // one the fallback would emit a key that chains to nothing.
             if (mode == Mode.GENERATE) return hasKeyboxes();
             if (mode == Mode.AUTO && hasKeyboxes() && isTeeBroken()) return true;
+        }
+        return false;
+    }
+
+    /** True for any non-SKIP target without probing the TEE. */
+    public boolean isAttestationTarget(int callingUid, String[] packages) {
+        if (packages == null) return false;
+        maybeRefreshTargets();
+        for (String pkg : packages) {
+            if (XPOSED_PACKAGES.contains(pkg)) continue;
+            Mode mode = mPackageModes.get(pkg);
+            if (mode != null && mode != Mode.SKIP) return true;
         }
         return false;
     }
@@ -869,5 +1164,13 @@ public class TrickyStoreService {
     public boolean isTeeBroken() {
         ensureTeeStatus();
         return Boolean.TRUE.equals(mTeeBroken);
+    }
+
+    /** Remember a KeyMint attestation failure so AUTO targets use the keybox path. */
+    public void noteAttestationKeysMissing() {
+        mTeeBroken = Boolean.TRUE;
+        mTeeCheckedAtMs = System.currentTimeMillis();
+        AttestationUtils.setTeeBroken(true);
+        Log.w(TAG, "KeyMint cannot attest; using certificate generation");
     }
 }
